@@ -47,6 +47,7 @@ public class Evolution extends JFrame {
     private Organism bestOrganism;
     private Environment demoEnvironment = new Environment();
 
+    private FitnessBarPanel fitnessBarPanel;
     private Cell3DPanel leftPanel;
     private JPanel rightPanel;
     private JTextArea outputArea;
@@ -57,11 +58,17 @@ public class Evolution extends JFrame {
     private JButton stepBtn;
     private JButton saveBtn;
     private JSlider speedSlider;
+    private JSlider organismSlider;
+    private int selectedOrganismIndex = 1;
+    private int currentEvalIndex = 0;
+    private List<FitnessBarEntry> lastCompletedRoundEntries = new ArrayList<>();
 
     private javax.swing.Timer evolutionTimer;
     private boolean isRunning = false;
     private boolean isPaused = false;
     private boolean suppressDimReset = false;
+    private long lastTurboRefreshMs = 0L;
+    private double lastRoundMs = 0.0;
 
     public enum CellRole {
         BRAIN("脑细胞"),
@@ -69,7 +76,8 @@ public class Evolution extends JFrame {
         SWEET("甜味细胞"),
         PAIN("痛觉细胞"),
         EAT("进食细胞"),
-        MOVE("运动细胞");
+        MOVE("左移细胞"),
+        MOVE_RIGHT("右移细胞");
 
         public final String label;
 
@@ -125,27 +133,45 @@ public class Evolution extends JFrame {
     public static class Food {
         public final boolean toxic;
         public final int lane; // -1=左, 0=中, 1=右
+        public final int patternVariant; // 0 或 1，用于同一毒性的多种像素图案
         public final boolean[] pixels; // 3x3 像素图案
         public double progress = 0.0; // 0.0(出现) -> 0.5(最近) -> 1.0(远离消失)
         public double distance = 1.0;
         public boolean disappeared = false;
 
         public Food(boolean toxic, int lane, Random rand) {
+            this(toxic, lane, rand != null ? rand.nextInt(2) : 0, rand);
+        }
+
+        public Food(boolean toxic, int lane, int patternVariant, Random rand) {
             this.toxic = toxic;
             this.lane = lane;
-            // 3x3 像素图案：无毒食物偏上行+方位列，有毒食物偏下行+方位列
+            this.patternVariant = Math.floorMod(patternVariant, 2);
+            // 3x3 像素图案：无毒与有毒各有 2 种基础图案，并保留中行方位像素
             this.pixels = new boolean[9];
             int col = lane + 1; // 0=左, 1=中, 2=右
             if (!toxic) {
-                pixels[0] = true;
-                pixels[1] = true;
-                pixels[2] = true;
+                if (this.patternVariant == 0) {
+                    pixels[0] = true;
+                    pixels[1] = true;
+                    pixels[2] = true;
+                } else {
+                    pixels[0] = true;
+                    pixels[2] = true;
+                    pixels[4] = true;
+                }
                 pixels[3 + col] = true; // 中行对应方位像素
             } else {
                 pixels[3 + col] = true; // 中行对应方位像素
-                pixels[6] = true;
-                pixels[7] = true;
-                pixels[8] = true;
+                if (this.patternVariant == 0) {
+                    pixels[6] = true;
+                    pixels[7] = true;
+                    pixels[8] = true;
+                } else {
+                    pixels[4] = true;
+                    pixels[6] = true;
+                    pixels[8] = true;
+                }
             }
             // 轻微随机噪声：以 20% 概率翻转 1 个随机像素
             if (rand != null && rand.nextDouble() < 0.20) {
@@ -215,10 +241,11 @@ public class Evolution extends JFrame {
 
         private void spawnNextFood() {
             foodIndex++;
-            // 每次新生成的食物种类与前一个不同（良/毒交替并轮换左/中/右方位）
+            // 每次新生成的食物种类与前一个不同（良/毒交替、轮换左/中/右方位与多种像素图案）
             boolean toxic = (foodIndex % 2) == 1;
             int lane = ((foodIndex / 2) % 3) - 1;
-            currentFood = new Food(toxic, lane, rand);
+            int patternVariant = (foodIndex / 2) % 2;
+            currentFood = new Food(toxic, lane, patternVariant, rand);
         }
     }
 
@@ -231,8 +258,13 @@ public class Evolution extends JFrame {
         public Cell painCell;
         public Cell eatCell;
         public Cell moveCell;
+        public Cell moveRightCell;
 
         public double fitness = 0.0;
+        public double eatGoodFitness = 0.0;
+        public double avoidToxicFitness = 0.0;
+        public double penaltyFitness = 0.0;
+        public boolean evaluatedInRound = false;
         public double energy = 100.0;
         public int eatGoodCount = 0;
         public int eatToxicCount = 0;
@@ -271,7 +303,7 @@ public class Evolution extends JFrame {
                 }
             }
             Collections.shuffle(allCells, rand);
-            int distinctVision = (n == 2) ? 4 : 9;
+            int distinctVision = (n == 2) ? 3 : 9;
             for (int i = 0; i < distinctVision; i++) {
                 allCells.get(i).role = CellRole.VISION;
                 allCells.get(i).threshold = 0.5;
@@ -280,6 +312,7 @@ public class Evolution extends JFrame {
             allCells.get(distinctVision + 1).role = CellRole.PAIN;
             allCells.get(distinctVision + 2).role = CellRole.EAT;
             allCells.get(distinctVision + 3).role = CellRole.MOVE;
+            allCells.get(distinctVision + 4).role = CellRole.MOVE_RIGHT;
             org.rebuildOrganReferences();
 
             int initialLinks = Math.max(12, n * n * n * 2);
@@ -295,6 +328,7 @@ public class Evolution extends JFrame {
             painCell = null;
             eatCell = null;
             moveCell = null;
+            moveRightCell = null;
             for (int ix = 0; ix < n; ix++) {
                 for (int iy = 0; iy < n; iy++) {
                     for (int iz = 0; iz < n; iz++) {
@@ -314,6 +348,9 @@ public class Evolution extends JFrame {
                                 break;
                             case MOVE:
                                 moveCell = c;
+                                break;
+                            case MOVE_RIGHT:
+                                moveRightCell = c;
                                 break;
                             default:
                                 break;
@@ -468,7 +505,11 @@ public class Evolution extends JFrame {
             }
 
             boolean doEat = eatCell != null && eatCell.activated;
-            boolean doMove = moveCell != null && moveCell.activated;
+            boolean doMoveLeft = moveCell != null && moveCell.activated;
+            boolean doMoveRight = moveRightCell != null && moveRightCell.activated;
+            int moveDir = (doMoveRight ? 1 : 0) - (doMoveLeft ? 1 : 0); // -1=左移, 0=居中, +1=右移
+            boolean hasDirectionalMove = (moveRightCell != null);
+            boolean doMove = hasDirectionalMove ? (moveDir != 0) : doMoveLeft;
 
             if (food.isNear()) {
                 if (!food.toxic) {
@@ -476,13 +517,14 @@ public class Evolution extends JFrame {
                 } else {
                     toxicFoodOpportunities++;
                 }
-                boolean canReach = (food.lane == 0) || doMove;
+                boolean canReach = hasDirectionalMove ? (moveDir == food.lane) : ((food.lane == 0) || doMoveLeft);
                 if (doEat && canReach) {
-                    env.lastAction = food.lane == 0 ? "进食" : "侧移进食";
+                    env.lastAction = food.lane == 0 ? "进食" : (food.lane < 0 ? "左移进食" : "右移进食");
                     food.disappeared = true;
                     if (!food.toxic) {
                         double gain = food.lane == 0 ? 12.0 : 14.0;
                         fitness += gain;
+                        eatGoodFitness += gain;
                         energy += gain;
                         eatGoodCount++;
                         if (sweetCell != null) {
@@ -493,6 +535,7 @@ public class Evolution extends JFrame {
                         env.lastFeedback = food.lane == 0 ? "甜味(+12,食物消失)" : "甜味(+14,食物消失)";
                     } else {
                         fitness -= 12.0;
+                        penaltyFitness += 12.0;
                         energy = Math.max(0.0, energy - 12.0);
                         eatToxicCount++;
                         if (painCell != null) {
@@ -505,31 +548,42 @@ public class Evolution extends JFrame {
                 } else if (doEat) {
                     env.lastAction = "偏位空咬";
                     fitness -= 1.0;
+                    penaltyFitness += 1.0;
                     env.lastFeedback = "未对准(-1)";
                 } else if (doMove) {
-                    env.lastAction = "躲避";
-                    if (food.toxic) {
+                    boolean dodgedToxic = !hasDirectionalMove || (moveDir != food.lane);
+                    env.lastAction = moveDir < 0 ? "左移躲避" : (moveDir > 0 ? "右移躲避" : "躲避");
+                    if (food.toxic && dodgedToxic) {
                         fitness += 6.0;
+                        avoidToxicFitness += 6.0;
                         avoidToxicCount++;
-                        env.lastFeedback = "避毒(+6)";
+                        env.lastFeedback = "定向避毒(+6)";
+                    } else if (food.toxic) {
+                        fitness -= 2.0;
+                        penaltyFitness += 2.0;
+                        env.lastFeedback = "误撞毒物(-2)";
                     } else {
                         fitness -= 2.0;
+                        penaltyFitness += 2.0;
                         env.lastFeedback = "错过(-2)";
                     }
                 } else {
                     env.lastAction = "静息";
                     if (!food.toxic) {
                         fitness -= 2.0;
+                        penaltyFitness += 2.0;
                         env.lastFeedback = "饥饿(-2)";
                     } else {
                         fitness += 1.0;
+                        avoidToxicFitness += 1.0;
                         env.lastFeedback = "安全(+1)";
                     }
                 }
             } else {
-                env.lastAction = doEat ? "空咬" : (doMove ? "游走" : "静息");
+                env.lastAction = doEat ? "空咬" : (moveDir < 0 ? "左移" : (moveDir > 0 ? "右移" : (doMove ? "游走" : "静息")));
                 if (doEat) {
                     fitness -= 0.5;
+                    penaltyFitness += 0.5;
                 }
                 env.lastFeedback = "无接触";
             }
@@ -548,6 +602,10 @@ public class Evolution extends JFrame {
 
         public void evaluate(int steps) {
             fitness = 0.0;
+            eatGoodFitness = 0.0;
+            avoidToxicFitness = 0.0;
+            penaltyFitness = 0.0;
+            evaluatedInRound = false;
             energy = 100.0;
             eatGoodCount = 0;
             eatToxicCount = 0;
@@ -565,6 +623,7 @@ public class Evolution extends JFrame {
                 step(env);
                 env.advanceStep();
             }
+            evaluatedInRound = true;
         }
     }
 
@@ -581,6 +640,10 @@ public class Evolution extends JFrame {
                 bounds.width - insets.left - insets.right,
                 bounds.height - insets.top - insets.bottom
         );
+
+        fitnessBarPanel = new FitnessBarPanel();
+        fitnessBarPanel.setPreferredSize(new Dimension(210, 0));
+        this.getContentPane().add(fitnessBarPanel, BorderLayout.WEST);
 
         leftPanel = new Cell3DPanel();
         leftPanel.setBackground(new Color(20, 24, 35));
@@ -639,6 +702,13 @@ public class Evolution extends JFrame {
         speedSlider.setBackground(new Color(30, 35, 45));
         speedSlider.setPreferredSize(new Dimension(130, 22));
 
+        JLabel orgLabel = new JLabel("个体序号:");
+        orgLabel.setForeground(Color.WHITE);
+        orgLabel.setFont(new Font("微软雅黑", Font.PLAIN, 13));
+        organismSlider = new JSlider(1, POPULATION_SIZE, 1);
+        organismSlider.setBackground(new Color(30, 35, 45));
+        organismSlider.setPreferredSize(new Dimension(120, 22));
+
         startBtn.addActionListener(e -> startEvolution());
         pauseBtn.addActionListener(e -> togglePause());
         stepBtn.addActionListener(e -> stepDemo());
@@ -646,6 +716,17 @@ public class Evolution extends JFrame {
         speedSlider.addChangeListener(e -> {
             if (evolutionTimer != null) {
                 evolutionTimer.setDelay(calcTimerDelay());
+            }
+        });
+        organismSlider.addChangeListener(e -> {
+            selectedOrganismIndex = organismSlider.getValue();
+            Organism selected = getSelectedOrganism();
+            if (selected != null && leftPanel != null) {
+                leftPanel.updateView(selected, demoEnvironment, generation,
+                        selectedOrganismIndex, Math.max(1, population.size()));
+            }
+            if (fitnessBarPanel != null) {
+                fitnessBarPanel.setSelectedIndex(selectedOrganismIndex);
             }
         });
 
@@ -657,17 +738,27 @@ public class Evolution extends JFrame {
         bottomPanel.add(saveBtn);
         bottomPanel.add(speedLabel);
         bottomPanel.add(speedSlider);
+        bottomPanel.add(orgLabel);
+        bottomPanel.add(organismSlider);
         this.getContentPane().add(bottomPanel, BorderLayout.SOUTH);
     }
 
     private int calcTimerDelay() {
         int val = speedSlider.getValue();
+        if (val >= speedSlider.getMaximum()) {
+            return 1; // 极速模式：模型与显示分离，高频推进模型
+        }
         if (val <= 35) {
             return 850 - val * 15; // 慢速区：835ms ~ 325ms，清晰展示单步时间推进与细胞/连接激活态
         }
         return Math.max(10, 300 - (val - 35) * 4);
     }
 
+    public boolean isTurboMode() {
+        return speedSlider != null && speedSlider.getValue() >= speedSlider.getMaximum();
+    }
+
+    public FitnessBarPanel getFitnessBarPanel() { return fitnessBarPanel; }
     public Cell3DPanel getLeftPanel() { return leftPanel; }
     public JPanel getRightPanel() { return rightPanel; }
     public JTextArea getOutputArea() { return outputArea; }
@@ -678,14 +769,31 @@ public class Evolution extends JFrame {
     public JButton getStepBtn() { return stepBtn; }
     public JButton getSaveBtn() { return saveBtn; }
     public JSlider getSpeedSlider() { return speedSlider; }
+    public JSlider getOrganismSlider() { return organismSlider; }
+    public Organism getSelectedOrganism() {
+        if (population != null && !population.isEmpty()) {
+            int idx = Math.max(0, Math.min(population.size() - 1, selectedOrganismIndex - 1));
+            return population.get(idx);
+        }
+        return bestOrganism;
+    }
     public Organism getBestOrganism() { return bestOrganism; }
     public int getGeneration() { return generation; }
     public int getDimension() { return n; }
     public Environment getDemoEnvironment() { return demoEnvironment; }
     public int getTimerDelayForTest() { return calcTimerDelay(); }
+    public void setLastTurboRefreshMsForTest(long ms) { this.lastTurboRefreshMs = ms; }
     public void tickForTest() { onEvolutionTick(); }
     public void runOneGenerationForTest(boolean advanceDemo) { runOneGeneration(advanceDemo); }
     public void stepDemoForTest() { stepDemo(); }
+    public void startNewEvaluationRoundForTest() {
+        currentEvalIndex = 0;
+        for (Organism org : population) {
+            org.evaluatedInRound = false;
+        }
+        updateFitnessBarPanel(population);
+    }
+    public void evaluateNextOrganismForTest() { evaluateNextOrganismInRound(); }
 
     private JTextField createDimensionField() {
         JTextField field = new JTextField(String.valueOf(n), 3);
@@ -784,7 +892,12 @@ public class Evolution extends JFrame {
                     population.add(restored.mutateCopy(CELL_SPACING, random));
                 }
                 demoEnvironment.reset();
+                currentEvalIndex = 0;
+                for (Organism org : population) {
+                    org.evaluatedInRound = false;
+                }
                 leftPanel.updateView(bestOrganism, demoEnvironment, generation);
+                updateFitnessBarPanel(population);
                 appendOutput(String.format("已从 %s 恢复演化状态：第 %d 代，维边长 n = %d，最高适应度 = %.1f。",
                         EvolutionData.DEFAULT_FILE, generation, n, bestOrganism.fitness));
                 return;
@@ -797,6 +910,7 @@ public class Evolution extends JFrame {
 
     private void initFreshPopulation() {
         generation = 0;
+        currentEvalIndex = 0;
         population.clear();
         for (int i = 0; i < POPULATION_SIZE; i++) {
             population.add(Organism.createRandom(n, CELL_SPACING, random));
@@ -804,6 +918,7 @@ public class Evolution extends JFrame {
         bestOrganism = population.get(0);
         demoEnvironment.reset();
         leftPanel.updateView(bestOrganism, demoEnvironment, generation);
+        updateFitnessBarPanel(population);
         appendOutput(String.format("系统初始化完成：维边长 n = %d，细胞群总数 = %d（%d×%d×%d），种群数量 = %d。",
                 n, n * n * n, n, n, n, POPULATION_SIZE));
     }
@@ -834,11 +949,44 @@ public class Evolution extends JFrame {
     }
 
     private void onEvolutionTick() {
+        if (isTurboMode()) {
+            // 极速模式：模型与显示分离，跳过每一步显示，仅每秒刷新显示一次
+            long tickStart = System.currentTimeMillis();
+            if (lastTurboRefreshMs == 0L) {
+                lastTurboRefreshMs = tickStart;
+            }
+            int batch = 0;
+            do {
+                runOneGeneration(false, false);
+                batch++;
+            } while (batch < 20 && System.currentTimeMillis() - tickStart < 25);
+
+            long now = System.currentTimeMillis();
+            if (now - lastTurboRefreshMs >= 1000L) {
+                lastTurboRefreshMs = now;
+                demoEnvironment.advanceStep();
+                if (bestOrganism != null) {
+                    bestOrganism.step(demoEnvironment);
+                    leftPanel.updateView(bestOrganism, demoEnvironment, generation);
+                }
+                if (fitnessBarPanel != null && !lastCompletedRoundEntries.isEmpty()) {
+                    fitnessBarPanel.updateEntries(lastCompletedRoundEntries, selectedOrganismIndex);
+                }
+                logGenerationSummary();
+            }
+            return;
+        }
         if (speedSlider.getValue() <= 35 && bestOrganism != null) {
             // 极慢/慢速模式：以时间为步长逐帧推进，展示食物移动与细胞/连接激活态
             demoEnvironment.advanceStep();
             if (demoEnvironment.timeStep == 0) {
                 runOneGeneration(false);
+                updateFitnessBarPanel(population);
+            } else {
+                int perStep = Math.max(1, (POPULATION_SIZE + demoEnvironment.maxTimeSteps - 1) / demoEnvironment.maxTimeSteps);
+                for (int k = 0; k < perStep && currentEvalIndex < population.size(); k++) {
+                    evaluateNextOrganismInRound();
+                }
             }
             bestOrganism.step(demoEnvironment);
             leftPanel.updateView(bestOrganism, demoEnvironment, generation);
@@ -879,46 +1027,114 @@ public class Evolution extends JFrame {
         }
     }
 
+    private void evaluateNextOrganismInRound() {
+        if (population == null || currentEvalIndex >= population.size()) {
+            return;
+        }
+        population.get(currentEvalIndex).evaluate(STEPS_PER_GEN);
+        currentEvalIndex++;
+        updateFitnessBarPanel(population);
+    }
+
+    private List<FitnessBarEntry> buildFitnessEntries(List<Organism> sourcePop) {
+        List<FitnessBarEntry> entries = new ArrayList<>(sourcePop.size());
+        for (int i = 0; i < sourcePop.size(); i++) {
+            Organism org = sourcePop.get(i);
+            entries.add(new FitnessBarEntry(
+                    i + 1,
+                    org.evaluatedInRound,
+                    org.fitness,
+                    org.eatGoodFitness,
+                    org.avoidToxicFitness,
+                    org.penaltyFitness
+            ));
+        }
+        return entries;
+    }
+
+    private void updateFitnessBarPanel(List<Organism> sourcePop) {
+        if (fitnessBarPanel != null && sourcePop != null) {
+            fitnessBarPanel.updateEntries(buildFitnessEntries(sourcePop), selectedOrganismIndex);
+        }
+    }
+
     private void runOneGeneration(boolean advanceDemo) {
+        runOneGeneration(advanceDemo, true);
+    }
+
+    private void runOneGeneration(boolean advanceDemo, boolean logOutput) {
+        long roundStartNs = System.nanoTime();
         generation++;
+        for (int i = currentEvalIndex; i < population.size(); i++) {
+            population.get(i).evaluate(STEPS_PER_GEN);
+        }
         double totalFitness = 0.0;
         for (Organism org : population) {
-            org.evaluate(STEPS_PER_GEN);
             totalFitness += org.fitness;
         }
         double avgFitness = totalFitness / population.size();
         population.sort(Comparator.comparingDouble((Organism o) -> o.fitness).reversed());
         bestOrganism = population.get(0);
+        double bestFit = bestOrganism.fitness;
+        int bestIdx = 1;
+        int worstIdx = population.size();
+        double worstFit = population.get(worstIdx - 1).fitness;
+        lastCompletedRoundEntries = buildFitnessEntries(population);
 
         int eliteCount = Math.max(2, POPULATION_SIZE / 5);
         int immigrantCount = Math.max(2, POPULATION_SIZE / 10);
         List<Organism> nextGen = new ArrayList<>(POPULATION_SIZE);
         for (int i = 0; i < eliteCount; i++) {
-            nextGen.add(population.get(i));
+            Organism elite = population.get(i);
+            elite.evaluatedInRound = false;
+            nextGen.add(elite);
         }
         while (nextGen.size() < POPULATION_SIZE - immigrantCount) {
             Organism parent = population.get(random.nextInt(eliteCount));
-            nextGen.add(parent.mutateCopy(CELL_SPACING, random));
+            Organism child = parent.mutateCopy(CELL_SPACING, random);
+            child.evaluatedInRound = false;
+            nextGen.add(child);
         }
         while (nextGen.size() < POPULATION_SIZE) {
-            nextGen.add(Organism.createRandom(n, CELL_SPACING, random));
+            Organism imm = Organism.createRandom(n, CELL_SPACING, random);
+            imm.evaluatedInRound = false;
+            nextGen.add(imm);
         }
         population = nextGen;
+        currentEvalIndex = 0;
+        lastRoundMs = (System.nanoTime() - roundStartNs) / 1_000_000.0;
+        if (leftPanel != null) {
+            leftPanel.updateMetrics(lastRoundMs, bestFit, bestIdx, worstFit, worstIdx);
+        }
 
         if (advanceDemo) {
             demoEnvironment.advanceStep();
             bestOrganism.step(demoEnvironment);
             leftPanel.updateView(bestOrganism, demoEnvironment, generation);
+            if (fitnessBarPanel != null) {
+                fitnessBarPanel.updateEntries(lastCompletedRoundEntries, selectedOrganismIndex);
+            }
         }
 
+        if (logOutput) {
+            logGenerationSummary(avgFitness);
+        } else {
+            updateReflexStreak();
+        }
+
+        if (generation % 20 == 0) {
+            saveCurrentState(false);
+        }
+    }
+
+    private void updateReflexStreak() {
+        if (bestOrganism == null) {
+            return;
+        }
         double goodEatRate = bestOrganism.goodFoodOpportunities > 0
                 ? bestOrganism.eatGoodCount * 100.0 / bestOrganism.goodFoodOpportunities : 0.0;
         double toxicAvoidRate = bestOrganism.toxicFoodOpportunities > 0
                 ? (bestOrganism.toxicFoodOpportunities - bestOrganism.eatToxicCount) * 100.0 / bestOrganism.toxicFoodOpportunities : 0.0;
-
-        appendOutput(String.format("第 %d 代 | 最优:%.1f 平均:%.1f | 良食进食率:%.0f%% 毒物避开率:%.0f%% | 连接:%d",
-                generation, bestOrganism.fitness, avgFitness, goodEatRate, toxicAvoidRate, bestOrganism.links.size()));
-
         if (goodEatRate >= 80.0 && toxicAvoidRate >= 80.0) {
             stableReflexStreak++;
             if (stableReflexStreak >= 5 && !milestoneReported) {
@@ -930,10 +1146,28 @@ public class Evolution extends JFrame {
             stableReflexStreak = 0;
             milestoneReported = false;
         }
+    }
 
-        if (generation % 20 == 0) {
-            saveCurrentState(false);
+    private void logGenerationSummary() {
+        double totalFitness = 0.0;
+        for (Organism org : population) {
+            totalFitness += org.fitness;
         }
+        logGenerationSummary(population.isEmpty() ? 0.0 : totalFitness / population.size());
+    }
+
+    private void logGenerationSummary(double avgFitness) {
+        if (bestOrganism == null) {
+            return;
+        }
+        double goodEatRate = bestOrganism.goodFoodOpportunities > 0
+                ? bestOrganism.eatGoodCount * 100.0 / bestOrganism.goodFoodOpportunities : 0.0;
+        double toxicAvoidRate = bestOrganism.toxicFoodOpportunities > 0
+                ? (bestOrganism.toxicFoodOpportunities - bestOrganism.eatToxicCount) * 100.0 / bestOrganism.toxicFoodOpportunities : 0.0;
+
+        appendOutput(String.format("第 %d 代 | 最优:%.1f 平均:%.1f | 良食进食率:%.0f%% 毒物避开率:%.0f%% | 连接:%d",
+                generation, bestOrganism.fitness, avgFitness, goodEatRate, toxicAvoidRate, bestOrganism.links.size()));
+        updateReflexStreak();
     }
 
     private void stepDemo() {
@@ -1026,13 +1260,23 @@ public class Evolution extends JFrame {
         private Organism organism;
         private Environment environment;
         private int generation;
+        private int organismIndex = 1;
+        private int populationCount = POPULATION_SIZE;
+        private double roundMs = 0.0;
+        private double bestFitness = 0.0;
+        private int bestFitnessIndex = 1;
+        private double worstFitness = 0.0;
+        private int worstFitnessIndex = POPULATION_SIZE;
         private double yaw = Math.toRadians(35);
         private double pitch = Math.toRadians(22);
         private double zoom = 0.9;
+        private double panX = 0.0;
+        private double panY = 0.0;
 
         private int lastMouseX;
         private int lastMouseY;
         private boolean draggingLeft = false;
+        private boolean draggingMiddle = false;
 
         private static final double BASE_RADIUS = 16.0;
 
@@ -1044,6 +1288,10 @@ public class Evolution extends JFrame {
                         draggingLeft = true;
                         lastMouseX = e.getX();
                         lastMouseY = e.getY();
+                    } else if (SwingUtilities.isMiddleMouseButton(e)) {
+                        draggingMiddle = true;
+                        lastMouseX = e.getX();
+                        lastMouseY = e.getY();
                     }
                 }
 
@@ -1052,11 +1300,14 @@ public class Evolution extends JFrame {
                     if (SwingUtilities.isLeftMouseButton(e)) {
                         draggingLeft = false;
                     }
+                    if (SwingUtilities.isMiddleMouseButton(e)) {
+                        draggingMiddle = false;
+                    }
                 }
 
                 @Override
                 public void mouseDragged(MouseEvent e) {
-                    if (!draggingLeft) {
+                    if (!draggingLeft && !draggingMiddle) {
                         return;
                     }
                     int dx = e.getX() - lastMouseX;
@@ -1064,8 +1315,13 @@ public class Evolution extends JFrame {
                     lastMouseX = e.getX();
                     lastMouseY = e.getY();
 
-                    yaw += dx * 0.01;
-                    pitch += dy * 0.01;
+                    if (draggingLeft) {
+                        yaw += dx * 0.01;
+                        pitch += dy * 0.01;
+                    } else if (draggingMiddle) {
+                        panX += dx;
+                        panY += dy;
+                    }
                     repaint();
                 }
             };
@@ -1084,16 +1340,35 @@ public class Evolution extends JFrame {
             });
         }
 
+        public void updateMetrics(double roundMs, double bestFitness, int bestFitnessIndex,
+                                  double worstFitness, int worstFitnessIndex) {
+            this.roundMs = roundMs;
+            this.bestFitness = bestFitness;
+            this.bestFitnessIndex = bestFitnessIndex;
+            this.worstFitness = worstFitness;
+            this.worstFitnessIndex = worstFitnessIndex;
+        }
+
         public void updateView(Organism organism, Environment environment, int generation) {
+            updateView(organism, environment, generation, 1, POPULATION_SIZE);
+        }
+
+        public void updateView(Organism organism, Environment environment, int generation,
+                               int organismIndex, int populationCount) {
             this.organism = organism;
             this.environment = environment;
             this.generation = generation;
+            this.organismIndex = Math.max(1, organismIndex);
+            this.populationCount = Math.max(1, populationCount);
             repaint();
         }
 
         public double getYaw() { return yaw; }
         public double getPitch() { return pitch; }
         public double getZoom() { return zoom; }
+        public double getPanX() { return panX; }
+        public double getPanY() { return panY; }
+        public Organism getOrganismForTest() { return organism; }
 
         public Point2D.Double project3D(double x, double y, double z,
                                          double centerX, double centerY,
@@ -1120,8 +1395,8 @@ public class Evolution extends JFrame {
             Graphics2D g2 = (Graphics2D) g;
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
-            double centerX = getWidth() / 2.0;
-            double centerY = getHeight() / 2.0 - 20.0;
+            double centerX = getWidth() / 2.0 + panX;
+            double centerY = getHeight() / 2.0 - 20.0 + panY;
             double cosY = Math.cos(yaw);
             double sinY = Math.sin(yaw);
             double cosP = Math.cos(pitch);
@@ -1194,8 +1469,8 @@ public class Evolution extends JFrame {
                     listOfNonNull(organism.eatCell),
                     centerX, centerY, cosY, sinY, cosP, sinP);
             drawOrganMatrix(g2, "运动点阵", organOffset * 0.7, organY, organOffset * 0.45,
-                    1, new Color(195, 110, 255),
-                    listOfNonNull(organism.moveCell),
+                    2, new Color(195, 110, 255),
+                    listOfNonNull(organism.moveCell, organism.moveRightCell),
                     centerX, centerY, cosY, sinY, cosP, sinP);
         }
 
@@ -1311,6 +1586,9 @@ public class Evolution extends JFrame {
                 case MOVE:
                     mid = pc.cell.activated ? new Color(210, 120, 255) : new Color(142, 68, 173);
                     break;
+                case MOVE_RIGHT:
+                    mid = pc.cell.activated ? new Color(255, 110, 210) : new Color(175, 65, 145);
+                    break;
                 default:
                     mid = pc.cell.activated ? new Color(100, 190, 255) : new Color(68, 92, 118);
                     break;
@@ -1341,17 +1619,191 @@ public class Evolution extends JFrame {
             }
         }
 
+        public String getOverlayHeaderText() {
+            int stepNow = environment != null ? environment.timeStep + 1 : 0;
+            int stepMax = environment != null ? environment.maxTimeSteps : STEPS_PER_GEN;
+            double eng = organism != null ? organism.energy : 0.0;
+            double displayBest = (generation == 0 && organism != null) ? organism.fitness : bestFitness;
+            return String.format("代数: %d  |  群体总数: %d  |  当前个体序号: %d  |  每轮时间: %.2fms  |  最优适应度: %.1f(#%d)  |  最差适应度: %.1f(#%d)  |  时间步: %d/%d  |  能量: %.1f  |  轴测投影",
+                    generation, populationCount, organismIndex, roundMs,
+                    displayBest, bestFitnessIndex, worstFitness, worstFitnessIndex,
+                    stepNow, stepMax, eng);
+        }
+
         private void drawOverlayLegend(Graphics2D g2) {
             g2.setFont(new Font("微软雅黑", Font.BOLD, 13));
             g2.setColor(Color.WHITE);
-            int stepNow = environment != null ? environment.timeStep + 1 : 0;
-            int stepMax = environment != null ? environment.maxTimeSteps : STEPS_PER_GEN;
-            g2.drawString(String.format("代数: %d  |  时间步: %d/%d  |  最优适应度: %.1f  |  能量: %.1f  |  轴测投影",
-                    generation, stepNow, stepMax, organism.fitness, organism.energy), 16, 24);
+            g2.drawString(getOverlayHeaderText(), 16, 24);
 
             g2.setFont(new Font("微软雅黑", Font.PLAIN, 11));
             g2.setColor(new Color(180, 200, 220));
-            g2.drawString("图例: 蓝=视觉  绿=甜味  红=痛觉  黄=进食  紫=运动  灰蓝=脑细胞  (滚轮缩放 / 左键拖拽旋转)", 16, 44);
+            g2.drawString("图例: 蓝=视觉  绿=甜味  红=痛觉  黄=进食  紫=运动  灰蓝=脑细胞  (滚轮缩放 / 左键拖拽旋转 / 中键拖拽平移)", 16, 44);
+        }
+    }
+
+    public static class FitnessBarEntry {
+        public final int index;
+        public final boolean evaluated;
+        public final double fitness;
+        public final double eatGoodFitness;
+        public final double avoidToxicFitness;
+        public final double penaltyFitness;
+
+        public FitnessBarEntry(int index, boolean evaluated, double fitness,
+                               double eatGoodFitness, double avoidToxicFitness, double penaltyFitness) {
+            this.index = index;
+            this.evaluated = evaluated;
+            this.fitness = fitness;
+            this.eatGoodFitness = eatGoodFitness;
+            this.avoidToxicFitness = avoidToxicFitness;
+            this.penaltyFitness = penaltyFitness;
+        }
+    }
+
+    public static class FitnessBarPanel extends JPanel {
+        private static final long serialVersionUID = 1L;
+        private List<FitnessBarEntry> entries = new ArrayList<>();
+        private int selectedIndex = 1;
+
+        FitnessBarPanel() {
+            setBackground(new Color(18, 22, 32));
+            setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, new Color(55, 65, 80)));
+        }
+
+        public void updateEntries(List<FitnessBarEntry> entries, int selectedIndex) {
+            this.entries = entries != null ? new ArrayList<>(entries) : new ArrayList<>();
+            this.selectedIndex = selectedIndex;
+            repaint();
+        }
+
+        public void setSelectedIndex(int selectedIndex) {
+            this.selectedIndex = selectedIndex;
+            repaint();
+        }
+
+        public List<FitnessBarEntry> getEntriesForTest() {
+            return new ArrayList<>(entries);
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+            int w = getWidth();
+            int h = getHeight();
+            int count = entries.size();
+
+            g2.setFont(new Font("微软雅黑", Font.BOLD, 12));
+            g2.setColor(Color.WHITE);
+            g2.drawString(String.format("群体适应度 (%d)", count), 10, 20);
+
+            // 图例：进食 / 避开 / 扣分
+            g2.setFont(new Font("微软雅黑", Font.PLAIN, 10));
+            drawLegendItem(g2, 10, 28, new Color(76, 200, 110), "进食");
+            drawLegendItem(g2, 62, 28, new Color(64, 185, 255), "避开");
+            drawLegendItem(g2, 114, 28, new Color(235, 85, 85), "扣分");
+
+            if (count == 0) {
+                g2.dispose();
+                return;
+            }
+
+            double maxPositive = 20.0;
+            double maxPenalty = 12.0;
+            for (FitnessBarEntry e : entries) {
+                if (e.evaluated) {
+                    if (e.fitness > maxPositive) {
+                        maxPositive = e.fitness;
+                    }
+                    if (e.fitness < 0 && -e.fitness > maxPenalty) {
+                        maxPenalty = -e.fitness;
+                    }
+                }
+            }
+
+            int topY = 44;
+            int bottomMargin = 8;
+            double rowH = Math.max(4.0, (h - topY - bottomMargin) / (double) count);
+            int barH = Math.max(2, (int) Math.floor(rowH * 0.65));
+            int labelX = 8;
+            int valueX = 28;
+            int trackX = 74;
+            int trackW = Math.max(20, w - trackX - 10);
+
+            Font idxFont = new Font("Consolas", Font.PLAIN, rowH >= 10 ? 10 : 8);
+            g2.setFont(idxFont);
+
+            for (int i = 0; i < count; i++) {
+                FitnessBarEntry e = entries.get(i);
+                int yTop = topY + (int) Math.round(i * rowH);
+                int trackY = yTop + Math.max(0, ((int) Math.round(rowH) - barH) / 2);
+
+                if (e.index == selectedIndex) {
+                    g2.setColor(new Color(45, 60, 88));
+                    g2.fillRect(2, yTop, w - 4, Math.max(3, (int) Math.round(rowH)));
+                }
+
+                g2.setColor(e.index == selectedIndex ? Color.YELLOW : new Color(175, 190, 210));
+                g2.drawString(String.format("%2d", e.index), labelX, trackY + barH);
+
+                String valText = formatFitnessText(e);
+                g2.setColor(e.evaluated
+                        ? (e.fitness >= 0 ? new Color(210, 230, 245) : new Color(240, 130, 130))
+                        : new Color(110, 125, 150));
+                g2.drawString(valText, valueX, trackY + barH);
+
+                // 空横条轨道
+                g2.setColor(new Color(32, 38, 52));
+                g2.fillRect(trackX, trackY, trackW, barH);
+                g2.setColor(new Color(55, 65, 85));
+                g2.drawRect(trackX, trackY, trackW, barH);
+
+                if (!e.evaluated) {
+                    continue; // 当前轮尚未运行到的个体横条为空
+                }
+
+                if (e.fitness > 0.0) {
+                    int totalW = Math.max(2, (int) Math.round(trackW * Math.min(1.0, e.fitness / maxPositive)));
+                    double posSum = e.eatGoodFitness + e.avoidToxicFitness;
+                    int eatW = posSum > 0.0 ? (int) Math.round(totalW * (e.eatGoodFitness / posSum)) : totalW;
+                    eatW = Math.max(0, Math.min(totalW, eatW));
+                    int avoidW = totalW - eatW;
+
+                    if (eatW > 0) {
+                        g2.setColor(new Color(76, 200, 110));
+                        g2.fillRect(trackX, trackY, eatW, barH);
+                    }
+                    if (avoidW > 0) {
+                        g2.setColor(new Color(64, 185, 255));
+                        g2.fillRect(trackX + eatW, trackY, avoidW, barH);
+                    }
+                } else if (e.fitness < 0.0) {
+                    int negW = Math.max(2, (int) Math.round((trackW * 0.5) * Math.min(1.0, (-e.fitness) / maxPenalty)));
+                    g2.setColor(new Color(235, 85, 85));
+                    g2.fillRect(trackX, trackY, negW, barH);
+                } else {
+                    g2.setColor(new Color(140, 150, 170));
+                    g2.fillRect(trackX, trackY, 2, barH);
+                }
+            }
+
+            g2.dispose();
+        }
+
+        public static String formatFitnessText(FitnessBarEntry e) {
+            if (e == null || !e.evaluated) {
+                return "   -- ";
+            }
+            return String.format("%6.1f", e.fitness);
+        }
+
+        private void drawLegendItem(Graphics2D g2, int x, int y, Color color, String text) {
+            g2.setColor(color);
+            g2.fillRect(x, y, 8, 8);
+            g2.setColor(new Color(195, 210, 225));
+            g2.drawString(text, x + 11, y + 8);
         }
     }
 

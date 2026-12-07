@@ -146,6 +146,20 @@ public class EvolutionRulesTest {
             });
             assertNotEquals(initYaw, panel.getYaw(), 1e-6);
             assertNotEquals(initPitch, panel.getPitch(), 1e-6);
+
+            double initPanX = panel.getPanX();
+            double initPanY = panel.getPanY();
+            SwingUtilities.invokeAndWait(() -> {
+                long now = System.currentTimeMillis();
+                panel.dispatchEvent(new MouseEvent(panel, MouseEvent.MOUSE_PRESSED, now,
+                        MouseEvent.BUTTON2_DOWN_MASK, 200, 200, 1, false, MouseEvent.BUTTON2));
+                panel.dispatchEvent(new MouseEvent(panel, MouseEvent.MOUSE_DRAGGED, now + 10,
+                        MouseEvent.BUTTON2_DOWN_MASK, 240, 175, 1, false, MouseEvent.BUTTON2));
+                panel.dispatchEvent(new MouseEvent(panel, MouseEvent.MOUSE_RELEASED, now + 20,
+                        0, 240, 175, 1, false, MouseEvent.BUTTON2));
+            });
+            assertEquals("中键水平拖动应平移显示", initPanX + 40.0, panel.getPanX(), 1e-6);
+            assertEquals("中键垂直拖动应平移显示", initPanY - 25.0, panel.getPanY(), 1e-6);
         } finally {
             disposeWindowOnEdt(w);
         }
@@ -488,6 +502,234 @@ public class EvolutionRulesTest {
             SwingUtilities.invokeAndWait(() -> w.runOneGenerationForTest(true));
             assertNotEquals("演化过程中食物应持续移动而非固定在一点",
                     initialProgress, w.getDemoEnvironment().currentFood.progress, 1e-6);
+        } finally {
+            disposeWindowOnEdt(w);
+        }
+    }
+
+    @Test
+    public void testA24_MultiPatternFoodRecognition() {
+        Food good0 = new Food(false, 0, 0, null);
+        Food good1 = new Food(false, 0, 1, null);
+        Food toxic0 = new Food(true, 0, 0, null);
+        Food toxic1 = new Food(true, 0, 1, null);
+
+        assertFalse("无毒食物应有 2 种不同的基础图案", java.util.Arrays.equals(good0.pixels, good1.pixels));
+        assertFalse("有毒食物应有 2 种不同的基础图案", java.util.Arrays.equals(toxic0.pixels, toxic1.pixels));
+
+        Environment env = new Environment();
+        boolean sawGood0 = false, sawGood1 = false, sawToxic0 = false, sawToxic1 = false;
+        for (int i = 0; i < 64; i++) {
+            Food f = env.currentFood;
+            if (!f.toxic && f.patternVariant == 0) sawGood0 = true;
+            if (!f.toxic && f.patternVariant == 1) sawGood1 = true;
+            if (f.toxic && f.patternVariant == 0) sawToxic0 = true;
+            if (f.toxic && f.patternVariant == 1) sawToxic1 = true;
+            env.advanceStep();
+        }
+        assertTrue("环境中应出现无毒与有毒的多种图案", sawGood0 && sawGood1 && sawToxic0 && sawToxic1);
+
+        Random rand = new Random(2026);
+        int popSize = 60;
+        List<Organism> pop = new ArrayList<>();
+        for (int i = 0; i < popSize; i++) {
+            pop.add(Organism.createRandom(3, 90.0, rand));
+        }
+        Organism best = null;
+        for (int g = 0; g < 60; g++) {
+            for (Organism o : pop) {
+                o.evaluate(48);
+            }
+            pop.sort(Comparator.comparingDouble((Organism o) -> o.fitness).reversed());
+            best = pop.get(0);
+            int elite = Math.max(2, popSize / 5);
+            List<Organism> next = new ArrayList<>();
+            for (int i = 0; i < elite; i++) next.add(pop.get(i));
+            while (next.size() < popSize) {
+                next.add(pop.get(rand.nextInt(elite)).mutateCopy(90.0, rand));
+            }
+            pop = next;
+        }
+        assertNotNull(best);
+        assertTrue("多图案条件下演化后最优适应度应为正", best.fitness > 0.0);
+        assertTrue("多图案条件下应能进食良食", best.eatGoodCount > 0);
+    }
+
+    @Test
+    public void testA25_DirectionalMovementReflex() {
+        Organism randomOrg = Organism.createRandom(3, 90.0, new Random(55));
+        assertNotNull(randomOrg.moveCell);
+        assertNotNull(randomOrg.moveRightCell);
+
+        // 构造定向左移进食与错位空咬测试
+        Organism org = new Organism(3, 90.0);
+        org.cells[0][0][0].role = CellRole.EAT;
+        org.cells[0][0][0].threshold = 0.0; // 强制触发进食
+        org.cells[0][0][1].role = CellRole.MOVE; // 左移
+        org.cells[0][0][1].threshold = 2.0;
+        org.cells[0][0][2].role = CellRole.MOVE_RIGHT; // 右移
+        org.cells[0][0][2].threshold = 0.0; // 先强制右移
+        org.cells[0][1][0].role = CellRole.SWEET;
+        org.rebuildOrganReferences();
+
+        Environment env = new Environment();
+        env.currentFood = new Food(false, -1, 0, null); // 左侧无毒食物
+        env.currentFood.progress = 0.5;
+        env.currentFood.distance = 0.0;
+
+        org.step(env);
+        assertFalse("左侧食物但右移时不应吃到", env.currentFood.disappeared);
+        assertEquals("偏位空咬", env.lastAction);
+
+        // 切换为左移激活
+        org.moveCell.threshold = 0.0;
+        org.moveRightCell.threshold = 2.0;
+        org.step(env);
+        assertTrue("左侧食物且左移进食时应吃到食物", env.currentFood.disappeared);
+        assertEquals(1, org.eatGoodCount);
+
+        // 毒物定向躲避测试（中路毒物 + 右移躲避）
+        org.eatCell.threshold = 2.0;
+        org.moveCell.threshold = 2.0;
+        org.moveRightCell.threshold = 0.0;
+        env.currentFood = new Food(true, 0, 0, null); // 中路有毒食物
+        env.currentFood.progress = 0.5;
+        env.currentFood.distance = 0.0;
+        org.step(env);
+        assertEquals(1, org.avoidToxicCount);
+        assertEquals("定向避毒(+6)", env.lastFeedback);
+
+        // 群体演化验证
+        Random rand = new Random(2027);
+        int popSize = 60;
+        List<Organism> pop = new ArrayList<>();
+        for (int i = 0; i < popSize; i++) {
+            pop.add(Organism.createRandom(3, 90.0, rand));
+        }
+        Organism best = null;
+        for (int g = 0; g < 60; g++) {
+            for (Organism o : pop) {
+                o.evaluate(48);
+            }
+            pop.sort(Comparator.comparingDouble((Organism o) -> o.fitness).reversed());
+            best = pop.get(0);
+            int elite = Math.max(2, popSize / 5);
+            List<Organism> next = new ArrayList<>();
+            for (int i = 0; i < elite; i++) next.add(pop.get(i));
+            while (next.size() < popSize) {
+                next.add(pop.get(rand.nextInt(elite)).mutateCopy(90.0, rand));
+            }
+            pop = next;
+        }
+        assertNotNull(best);
+        assertTrue("方向性运动条件下演化后最优适应度应为正", best.fitness > 0.0);
+        assertTrue("方向性运动条件下应能进食良食", best.eatGoodCount > 0);
+    }
+
+    @Test
+    public void testA26_OverlayShowsPopulationAndOrganismIndex() throws Exception {
+        Evolution w = createWindowOnEdt();
+        try {
+            SwingUtilities.invokeAndWait(() -> w.runOneGenerationForTest(true));
+            String header = w.getLeftPanel().getOverlayHeaderText();
+            assertTrue("左上方文字应包含群体总数", header.contains("群体总数: 60"));
+            assertTrue("左上方文字应包含当前个体序号", header.contains("当前个体序号: 1"));
+            assertTrue("左上方文字应包含每轮时间ms", header.contains("每轮时间:") && header.contains("ms"));
+            assertTrue("左上方文字应包含最优适应度及个体序号", header.contains("最优适应度:") && header.contains("(#1)"));
+            assertTrue("左上方文字应包含最差适应度及序号", header.contains("最差适应度:") && header.contains("(#60)"));
+        } finally {
+            disposeWindowOnEdt(w);
+        }
+    }
+
+    @Test
+    public void testA27_TurboModeSkipsPerStepDisplay() throws Exception {
+        Evolution w = createWindowOnEdt();
+        try {
+            SwingUtilities.invokeAndWait(() -> w.getSpeedSlider().setValue(w.getSpeedSlider().getMaximum()));
+            assertTrue("速度条调到最大时应进入极速模式", w.isTurboMode());
+            assertTrue("极速模式定时器延迟应 <= 1ms", w.getTimerDelayForTest() <= 1);
+
+            int gen0 = w.getGeneration();
+            int step0 = w.getDemoEnvironment().timeStep;
+            w.setLastTurboRefreshMsForTest(System.currentTimeMillis());
+            SwingUtilities.invokeAndWait(w::tickForTest);
+            assertTrue("极速模式下模型代数应快速推进", w.getGeneration() > gen0);
+            assertEquals("未满 1 秒时应跳过每步显示刷新", step0, w.getDemoEnvironment().timeStep);
+
+            w.setLastTurboRefreshMsForTest(System.currentTimeMillis() - 1100L);
+            SwingUtilities.invokeAndWait(w::tickForTest);
+            assertNotEquals("超过 1 秒后应刷新一次显示", step0, w.getDemoEnvironment().timeStep);
+        } finally {
+            disposeWindowOnEdt(w);
+        }
+    }
+
+    @Test
+    public void testA28_OrganismIndexSliderSwitchesDisplay() throws Exception {
+        Evolution w = createWindowOnEdt();
+        try {
+            JSlider slider = w.getOrganismSlider();
+            assertNotNull(slider);
+            assertEquals(1, slider.getMinimum());
+            assertEquals(60, slider.getMaximum());
+
+            SwingUtilities.invokeAndWait(() -> slider.setValue(15));
+            String header = w.getLeftPanel().getOverlayHeaderText();
+            assertTrue("拉动个体序号滑动条后左上方文字应显示对应序号", header.contains("当前个体序号: 15"));
+            assertSame("应切换到第 15 号个体", w.getSelectedOrganism(), w.getLeftPanel().getOrganismForTest());
+        } finally {
+            disposeWindowOnEdt(w);
+        }
+    }
+
+    @Test
+    public void testA31_FitnessBarPanelDisplaysPopulationAndDetails() throws Exception {
+        Evolution w = createWindowOnEdt();
+        try {
+            BorderLayout layout = (BorderLayout) w.getContentPane().getLayout();
+            assertSame("适应度横条面板应位于主显示区左侧(WEST)",
+                    w.getFitnessBarPanel(), layout.getLayoutComponent(BorderLayout.WEST));
+
+            SwingUtilities.invokeAndWait(w::startNewEvaluationRoundForTest);
+            List<Evolution.FitnessBarEntry> emptyEntries = w.getFitnessBarPanel().getEntriesForTest();
+            assertEquals(60, emptyEntries.size());
+            for (Evolution.FitnessBarEntry e : emptyEntries) {
+                assertFalse("新轮尚未运行到的个体横条应为空", e.evaluated);
+                assertEquals("   -- ", Evolution.FitnessBarPanel.formatFitnessText(e));
+            }
+
+            SwingUtilities.invokeAndWait(() -> {
+                for (int i = 0; i < 5; i++) {
+                    w.evaluateNextOrganismForTest();
+                }
+            });
+            List<Evolution.FitnessBarEntry> partialEntries = w.getFitnessBarPanel().getEntriesForTest();
+            assertEquals(60, partialEntries.size());
+            for (int i = 0; i < 5; i++) {
+                assertTrue("已运行的个体应有适应度结果", partialEntries.get(i).evaluated);
+            }
+            for (int i = 5; i < 60; i++) {
+                assertFalse("当前轮尚未运行到的个体横条应为空", partialEntries.get(i).evaluated);
+            }
+
+            SwingUtilities.invokeAndWait(() -> w.runOneGenerationForTest(true));
+            List<Evolution.FitnessBarEntry> fullEntries = w.getFitnessBarPanel().getEntriesForTest();
+            assertEquals(60, fullEntries.size());
+            for (int i = 0; i < fullEntries.size(); i++) {
+                Evolution.FitnessBarEntry e = fullEntries.get(i);
+                assertEquals(i + 1, e.index);
+                assertTrue("整轮完成后所有个体应已评估", e.evaluated);
+                assertEquals("适应度应等于进食加避开减去扣分",
+                        e.eatGoodFitness + e.avoidToxicFitness - e.penaltyFitness, e.fitness, 1e-6);
+                assertEquals(String.format("%6.1f", e.fitness), Evolution.FitnessBarPanel.formatFitnessText(e));
+            }
+
+            BufferedImage img = new BufferedImage(210, 720, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g2 = img.createGraphics();
+            w.getFitnessBarPanel().setSize(210, 720);
+            w.getFitnessBarPanel().paint(g2);
+            g2.dispose();
         } finally {
             disposeWindowOnEdt(w);
         }
