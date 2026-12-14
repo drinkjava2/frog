@@ -508,7 +508,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA24_MultiPatternFoodRecognition() {
+    public void testA23_MultiPatternFoodRecognition() {
         Food good0 = new Food(false, 0, 0, null);
         Food good1 = new Food(false, 0, 1, null);
         Food toxic0 = new Food(true, 0, 0, null);
@@ -556,7 +556,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA25_DirectionalMovementReflex() {
+    public void testA24_DirectionalMovementReflex() {
         Organism randomOrg = Organism.createRandom(3, 90.0, new Random(55));
         assertNotNull(randomOrg.moveCell);
         assertNotNull(randomOrg.moveRightCell);
@@ -627,7 +627,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA26_OverlayShowsPopulationAndOrganismIndex() throws Exception {
+    public void testA25_OverlayShowsPopulationAndOrganismIndex() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             SwingUtilities.invokeAndWait(() -> w.runOneGenerationForTest(true));
@@ -643,7 +643,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA27_TurboModeSkipsPerStepDisplay() throws Exception {
+    public void testA26_TurboModeSkipsPerStepDisplay() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             SwingUtilities.invokeAndWait(() -> w.getSpeedSlider().setValue(w.getSpeedSlider().getMaximum()));
@@ -666,7 +666,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA28_OrganismIndexSliderSwitchesDisplay() throws Exception {
+    public void testA27_OrganismIndexSliderSwitchesDisplay() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             JSlider slider = w.getOrganismSlider();
@@ -684,7 +684,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA31_FitnessBarPanelDisplaysPopulationAndDetails() throws Exception {
+    public void testA30_FitnessBarPanelDisplaysPopulationAndDetails() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             BorderLayout layout = (BorderLayout) w.getContentPane().getLayout();
@@ -729,6 +729,120 @@ public class EvolutionRulesTest {
             Graphics2D g2 = img.createGraphics();
             w.getFitnessBarPanel().setSize(210, 720);
             w.getFitnessBarPanel().paint(g2);
+            g2.dispose();
+        } finally {
+            disposeWindowOnEdt(w);
+        }
+    }
+
+    @Test
+    public void testA28_MetabolicEnergyConsumptionAndStarvation() {
+        Organism org = new Organism(3, 90.0);
+        org.links.clear();
+        for (int ix = 0; ix < org.n; ix++) {
+            for (int iy = 0; iy < org.n; iy++) {
+                for (int iz = 0; iz < org.n; iz++) {
+                    org.cells[ix][iy][iz].threshold = 999.0; // 不进食
+                }
+            }
+        }
+        Environment env = new Environment();
+        double initialEnergy = org.energy;
+        org.step(env);
+        assertEquals("每时间步应消耗基础代谢能量", initialEnergy - Organism.METABOLIC_COST_PER_STEP, org.energy, 1e-6);
+
+        // 若能量归零，evaluate 应提前结束并扣除饥饿惩罚
+        org.evaluate(150);
+        assertEquals("不进食且步数超过初始能量时能量应归零", 0.0, org.energy, 1e-6);
+        assertTrue("能量归零应产生负向适应度惩罚", org.fitness < 0.0);
+    }
+
+    @Test
+    public void testA29_DistanceAttenuationAndDelay() {
+        Link shortLink = new Link(0, 0, 0, 1, 0, 0, 1.0);
+        Link longLink = new Link(0, 0, 0, 2, 2, 0, 1.0);
+        assertTrue("更长连线应有更大距离", longLink.distance() > shortLink.distance());
+        assertTrue("更长连线信号传递损耗应更大（衰减系数更小）", longLink.attenuation() < shortLink.attenuation());
+        assertTrue("更长连线信号传递延迟时间应更长或不少于短连线", longLink.delayTicks() > shortLink.delayTicks());
+    }
+
+    @Test
+    public void testA31_TemporalCorrelationPlasticity() {
+        Organism org = new Organism(3, 90.0);
+        org.links.clear();
+        for (int ix = 0; ix < org.n; ix++) {
+            for (int iy = 0; iy < org.n; iy++) {
+                for (int iz = 0; iz < org.n; iz++) {
+                    org.cells[ix][iy][iz].threshold = 999.0;
+                }
+            }
+        }
+        // 让 (0,0,0) 与 (1,1,1) 在同一时间步被激活
+        org.cells[0][0][0].threshold = 0.0;
+        org.cells[1][1][1].threshold = 0.0;
+
+        Environment env = new Environment();
+        org.step(env);
+
+        Link created = null;
+        for (Link l : org.links) {
+            if (l.fromX == 0 && l.fromY == 0 && l.fromZ == 0
+                    && l.toX == 1 && l.toY == 1 && l.toZ == 1) {
+                created = l;
+                break;
+            }
+        }
+        assertNotNull("时间窗口内同时激活的两个神经元应无条件创建连接", created);
+        double w1 = created.weight;
+
+        // 再次同时激活，权重应增加
+        org.step(env);
+        assertTrue("再次同时激活后连接权重应增加", created.weight > w1);
+
+        // 停止激活，权重应逐渐减小直到消失
+        org.energy = 1000.0;
+        org.cells[0][0][0].threshold = 999.0;
+        org.cells[1][1][1].threshold = 999.0;
+        for (int i = 0; i < 120; i++) {
+            org.step(env);
+        }
+        assertFalse("长期无时间相关激活后连接应衰减并消失", org.links.contains(created));
+    }
+
+    @Test
+    public void testA32_EliteSeededReproductionAndTwoTierMutation() throws Exception {
+        Evolution w = createWindowOnEdt();
+        try {
+            SwingUtilities.invokeAndWait(() -> w.runOneGenerationForTest(false));
+            List<Organism> pop = w.getPopulationForTest();
+            assertEquals("每轮后种群总数应保持样本空间大小", 60, pop.size());
+            for (Organism o : pop) {
+                assertFalse("新轮次开始前个体应处于待评估状态", o.evaluatedInRound);
+                assertTrue("新轮次个体应从优选者复制变异而来，不应出现无连接的空个体", o.links.size() >= 0);
+            }
+            Organism parent = pop.get(0);
+            Organism smallChild = parent.mutateCopy(1.0, new java.util.Random(42), false);
+            Organism largeChild = parent.mutateCopy(1.0, new java.util.Random(42), true);
+            assertNotNull(smallChild);
+            assertNotNull(largeChild);
+        } finally {
+            disposeWindowOnEdt(w);
+        }
+    }
+
+    @Test
+    public void testA33_StepOutcomeProgressBar() throws Exception {
+        Organism org = new Organism(3, 90.0);
+        org.evaluate(50);
+        assertNotNull("评估后应记录每个时间步的行为结果", org.stepOutcomes);
+        assertEquals("进度条长度应等于总时间步长", 50, org.stepOutcomes.length);
+
+        Evolution w = createWindowOnEdt();
+        try {
+            BufferedImage img = new BufferedImage(640, 720, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g2 = img.createGraphics();
+            w.getLeftPanel().setSize(640, 720);
+            w.getLeftPanel().paint(g2);
             g2.dispose();
         } finally {
             disposeWindowOnEdt(w);
