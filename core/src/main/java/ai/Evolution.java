@@ -75,9 +75,9 @@ public class Evolution extends JFrame {
         BRAIN("脑细胞"),
         VISION("视觉细胞"),
         SWEET("甜味细胞"),
-        PAIN("痛觉细胞"),
-        EAT("进食细胞"),
-        MOVE("左移细胞"),
+        PAIN("苦味细胞"),
+        EAT("咬下细胞"),
+        MOVE("松口细胞"),
         MOVE_RIGHT("右移细胞");
 
         public final String label;
@@ -222,7 +222,7 @@ public class Evolution extends JFrame {
     }
 
     public static class Environment {
-        private final Random rand = new Random(777);
+        private final Random rand = new Random();
         private int foodIndex = 0;
         public int timeStep = 0;
         public final int maxTimeSteps = STEPS_PER_GEN;
@@ -257,9 +257,9 @@ public class Evolution extends JFrame {
 
         private void spawnNextFood() {
             foodIndex++;
-            // 每次新生成的食物种类与前一个不同（良/毒交替、轮换左/中/右方位与多种像素图案）
+            // 每次新生成的食物种类与前一个不同（良/毒交替、仅从中路直线移动与多种像素图案）
             boolean toxic = (foodIndex % 2) == 1;
-            int lane = ((foodIndex / 2) % 3) - 1;
+            int lane = 0;
             int patternVariant = (foodIndex / 2) % 2;
             currentFood = new Food(toxic, lane, patternVariant, rand);
         }
@@ -496,11 +496,13 @@ public class Evolution extends JFrame {
                 }
             }
             // 短期刺激余韵：保留近期甜味/痛觉电位参与时间关联
-            if (sweetAfterglowSteps > 0 && sweetCell != null) {
+            boolean sweetActiveNow = sweetAfterglowSteps > 0;
+            boolean painActiveNow = painAfterglowSteps > 0;
+            if (sweetActiveNow && sweetCell != null) {
                 sweetCell.potential = Math.max(sweetCell.potential, 0.55 * sweetAfterglowSteps / 3.0);
                 sweetAfterglowSteps--;
             }
-            if (painAfterglowSteps > 0 && painCell != null) {
+            if (painActiveNow && painCell != null) {
                 painCell.potential = Math.max(painCell.potential, 0.55 * painAfterglowSteps / 3.0);
                 painAfterglowSteps--;
             }
@@ -512,7 +514,16 @@ public class Evolution extends JFrame {
                     for (int iy = 0; iy < n; iy++) {
                         for (int iz = 0; iz < n; iz++) {
                             Cell c = cells[ix][iy][iz];
-                            c.activated = (c.potential >= c.threshold);
+                            if (tick == 0 && (c.role == CellRole.EAT || c.role == CellRole.MOVE)) {
+                                // 咬下与松口细胞不能自己激活，必须由其他细胞激活驱动
+                                c.activated = false;
+                            } else {
+                                if (c.role == CellRole.EAT || c.role == CellRole.MOVE) {
+                                c.activated = (c.potential > 0.0 && c.potential >= c.threshold);
+                            } else {
+                                c.activated = (c.potential >= c.threshold);
+                            }
+                            }
                         }
                     }
                 }
@@ -540,10 +551,32 @@ public class Evolution extends JFrame {
                             } else {
                                 c.potential = c.potential * 0.4 + nextPot[ix][iy][iz];
                             }
-                            c.activated = (c.potential >= c.threshold);
+                            if (c.role == CellRole.EAT || c.role == CellRole.MOVE) {
+                                c.activated = (c.potential > 0.0 && c.potential >= c.threshold);
+                            } else {
+                                c.activated = (c.potential >= c.threshold);
+                            }
                         }
                     }
                 }
+            }
+            // 甜味/苦味感觉细胞的唯一激活条件：前几个时间步内刚吃掉可食/有毒食物
+            if (sweetCell != null) {
+                sweetCell.activated = sweetActiveNow;
+                if (!sweetActiveNow) {
+                    sweetCell.potential = 0.0;
+                }
+            }
+            if (painCell != null) {
+                painCell.activated = painActiveNow;
+                if (!painActiveNow) {
+                    painCell.potential = 0.0;
+                }
+            }
+            // 当“松口”细胞激活时，驱动“咬下”细胞不激活
+            if (moveCell != null && moveCell.activated && eatCell != null) {
+                eatCell.activated = false;
+                eatCell.potential = 0.0;
             }
 
             // 释放/更新局部时间相关可塑性（A32）
@@ -1126,7 +1159,10 @@ public class Evolution extends JFrame {
             long now = System.currentTimeMillis();
             if (now - lastTurboRefreshMs >= 1000L) {
                 lastTurboRefreshMs = now;
-                demoEnvironment.advanceStep();
+                int jump = 3 + random.nextInt(5);
+                for (int j = 0; j < jump; j++) {
+                    demoEnvironment.advanceStep();
+                }
                 if (bestOrganism != null) {
                     bestOrganism.step(demoEnvironment);
                     updateLeftPanelView();
@@ -1297,7 +1333,10 @@ public class Evolution extends JFrame {
         }
 
         if (advanceDemo) {
-            demoEnvironment.advanceStep();
+            int jump = 3 + random.nextInt(5);
+            for (int j = 0; j < jump; j++) {
+                demoEnvironment.advanceStep();
+            }
             bestOrganism.step(demoEnvironment);
             updateLeftPanelView();
             if (fitnessBarPanel != null) {

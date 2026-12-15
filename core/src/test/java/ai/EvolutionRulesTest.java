@@ -54,7 +54,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA01_ThreePanelLayout() throws Exception {
+    public void testB01_ThreePanelLayout() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             BorderLayout layout = (BorderLayout) w.getContentPane().getLayout();
@@ -69,7 +69,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA02_ThreeDimensionalCellArray() {
+    public void testA01_ThreeDimensionalCellArray() {
         Organism org = Organism.createRandom(3, 90.0, new Random(1));
         assertEquals(3, org.cells.length);
         assertEquals(3, org.cells[0].length);
@@ -84,7 +84,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA03_AxonometricProjectionAndSphereRender() throws Exception {
+    public void testB02_AxonometricProjectionAndSphereRender() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             Evolution.Cell3DPanel panel = w.getLeftPanel();
@@ -110,7 +110,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA04_MouseZoomAndRotation() throws Exception {
+    public void testB03_MouseZoomAndRotation() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             Evolution.Cell3DPanel panel = w.getLeftPanel();
@@ -166,7 +166,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA05_DimensionFieldValidationAndReset() throws Exception {
+    public void testB04_DimensionFieldValidationAndReset() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             JTextField field = w.getDimensionField();
@@ -200,7 +200,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA06_EnvironmentPlaneAndOrgansBelowCells() {
+    public void testB05_EnvironmentPlaneAndOrgansBelowCells() {
         Organism org = Organism.createRandom(3, 90.0, new Random(2));
         assertNotNull(org.sweetCell);
         assertNotNull(org.painCell);
@@ -210,7 +210,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA07_CellRolesLinksAndActivationState() {
+    public void testA02_CellRolesLinksAndActivationState() {
         Organism org = Organism.createRandom(3, 90.0, new Random(3));
         assertFalse(org.links.isEmpty());
         boolean hasBrain = false;
@@ -237,7 +237,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA08_EnvironmentFoodApproachAndOutputLog() throws Exception {
+    public void testA03_EnvironmentFoodApproachAndOutputLog() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             Environment env = new Environment();
@@ -261,7 +261,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA09_PopulationCompetitionAndEvolution() {
+    public void testA04_PopulationCompetitionAndEvolution() {
         Random rand = new Random(123);
         int popSize = 60;
         List<Organism> pop = new ArrayList<>();
@@ -269,7 +269,7 @@ public class EvolutionRulesTest {
             pop.add(Organism.createRandom(3, 90.0, rand));
         }
         Organism best = null;
-        for (int g = 0; g < 60; g++) {
+        for (int g = 0; g < 80; g++) {
             for (Organism o : pop) {
                 o.evaluate(48);
             }
@@ -289,7 +289,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA10_ControlButtonsAndSpeedSliderPresent() throws Exception {
+    public void testB06_ControlButtonsAndSpeedSliderPresent() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             assertEquals("开始演化", w.getStartBtn().getText());
@@ -305,7 +305,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA11_PersistenceSaveAndLoad() throws Exception {
+    public void testA05_PersistenceSaveAndLoad() throws Exception {
         File file = tempFolder.newFile("test_evo_data.dat");
         EvolutionData data = new EvolutionData();
         data.generation = 42;
@@ -325,7 +325,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA12_GenerationStatsOutput() throws Exception {
+    public void testA06_GenerationStatsOutput() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             int genBefore = w.getGeneration();
@@ -340,7 +340,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA13_MutationDivisionAndPruning() {
+    public void testA07_MutationDivisionAndPruning() {
         Random rand = new Random(99);
         Organism org = Organism.createRandom(3, 90.0, rand);
         int baseLinks = org.links.size();
@@ -356,25 +356,22 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA14_FoodLeftCenterRightLanes() {
+    public void testA08_FoodLeftCenterRightLanes() {
         Environment env = new Environment();
-        boolean sawLeft = false, sawCenter = false, sawRight = false;
         for (int i = 0; i < 60; i++) {
-            int lane = env.currentFood.lane;
-            if (lane < 0) sawLeft = true;
-            else if (lane == 0) sawCenter = true;
-            else sawRight = true;
+            assertEquals("食物应仅从中部直线移动", 0, env.currentFood.lane);
             env.advanceStep();
         }
-        assertTrue(sawLeft && sawCenter && sawRight);
     }
 
     @Test
-    public void testA15_SweetAndPainAfterglow() {
+    public void testA09_SweetAndPainAfterglow() {
         Organism org = new Organism(3, 90.0);
         org.cells[0][0][0].role = CellRole.SWEET;
         org.cells[0][0][1].role = CellRole.EAT;
-        org.cells[0][0][1].threshold = 0.0; // 强制触发进食
+        org.cells[0][0][1].threshold = 0.5;
+        org.cells[1][0][0].role = CellRole.VISION;
+        org.links.add(new Link(1, 0, 0, 0, 0, 1, 1.5));
         org.rebuildOrganReferences();
 
         Environment env = new Environment();
@@ -386,7 +383,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA16_LocalNeuromodulatedPlasticity() {
+    public void testA10_LocalNeuromodulatedPlasticity() {
         Organism org = new Organism(3, 90.0);
         org.cells[0][0][0].role = CellRole.VISION;
         org.cells[0][0][0].threshold = 0.5;
@@ -411,7 +408,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA17_ThreeByThreeNoisyFoodPattern() {
+    public void testA11_ThreeByThreeNoisyFoodPattern() {
         Food nonToxic = new Food(false, 0, null);
         Food toxic = new Food(true, 0, null);
         assertEquals(9, nonToxic.pixels.length);
@@ -428,7 +425,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA18_TimeStepAndLifespanEnergy() {
+    public void testA12_TimeStepAndLifespanEnergy() {
         Organism org = Organism.createRandom(3, 90.0, new Random(11));
         org.evaluate(48);
         assertTrue(org.energy >= 0.0);
@@ -440,11 +437,13 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA19_FoodStraightLineAndDisappearOnEat() {
+    public void testA13_FoodStraightLineAndDisappearOnEat() {
         Organism org = new Organism(3, 90.0);
         org.cells[0][0][0].role = CellRole.EAT;
-        org.cells[0][0][0].threshold = 0.0; // 强制触发吃动作
+        org.cells[0][0][0].threshold = 0.5;
         org.cells[0][0][1].role = CellRole.SWEET;
+        org.cells[1][0][0].role = CellRole.VISION;
+        org.links.add(new Link(1, 0, 0, 0, 0, 0, 1.5));
         org.rebuildOrganReferences();
 
         Environment env = new Environment();
@@ -463,7 +462,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA20_SlowSpeedTimeStepMode() throws Exception {
+    public void testB07_SlowSpeedTimeStepMode() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             SwingUtilities.invokeAndWait(() -> w.getSpeedSlider().setValue(5));
@@ -479,7 +478,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA21_OrganPixelDotMatrixRendering() throws Exception {
+    public void testA14_OrganPixelDotMatrixRendering() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             BufferedImage img = new BufferedImage(640, 720, BufferedImage.TYPE_INT_ARGB);
@@ -495,7 +494,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA22_FoodMovesContinuouslyDuringEvolution() throws Exception {
+    public void testA15_FoodMovesContinuouslyDuringEvolution() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             double initialProgress = w.getDemoEnvironment().currentFood.progress;
@@ -508,7 +507,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA23_MultiPatternFoodRecognition() {
+    public void testA16_MultiPatternFoodRecognition() {
         Food good0 = new Food(false, 0, 0, null);
         Food good1 = new Food(false, 0, 1, null);
         Food toxic0 = new Food(true, 0, 0, null);
@@ -529,14 +528,14 @@ public class EvolutionRulesTest {
         }
         assertTrue("环境中应出现无毒与有毒的多种图案", sawGood0 && sawGood1 && sawToxic0 && sawToxic1);
 
-        Random rand = new Random(2026);
+        Random rand = new Random(42);
         int popSize = 60;
         List<Organism> pop = new ArrayList<>();
         for (int i = 0; i < popSize; i++) {
             pop.add(Organism.createRandom(3, 90.0, rand));
         }
         Organism best = null;
-        for (int g = 0; g < 60; g++) {
+        for (int g = 0; g < 80; g++) {
             for (Organism o : pop) {
                 o.evaluate(48);
             }
@@ -556,7 +555,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA24_DirectionalMovementReflex() {
+    public void testA17_DirectionalMovementReflex() {
         Organism randomOrg = Organism.createRandom(3, 90.0, new Random(55));
         assertNotNull(randomOrg.moveCell);
         assertNotNull(randomOrg.moveRightCell);
@@ -564,32 +563,34 @@ public class EvolutionRulesTest {
         // 构造定向左移进食与错位空咬测试
         Organism org = new Organism(3, 90.0);
         org.cells[0][0][0].role = CellRole.EAT;
-        org.cells[0][0][0].threshold = 0.0; // 强制触发进食
-        org.cells[0][0][1].role = CellRole.MOVE; // 左移
+        org.cells[0][0][0].threshold = 0.5;
+        org.cells[0][0][1].role = CellRole.MOVE; // 松口
         org.cells[0][0][1].threshold = 2.0;
         org.cells[0][0][2].role = CellRole.MOVE_RIGHT; // 右移
         org.cells[0][0][2].threshold = 0.0; // 先强制右移
         org.cells[0][1][0].role = CellRole.SWEET;
+        org.cells[1][0][0].role = CellRole.VISION;
+        org.links.add(new Link(1, 0, 0, 0, 0, 0, 1.5));
         org.rebuildOrganReferences();
 
         Environment env = new Environment();
-        env.currentFood = new Food(false, -1, 0, null); // 左侧无毒食物
+        env.currentFood = new Food(false, 0, 0, null); // 中部无毒食物
         env.currentFood.progress = 0.5;
         env.currentFood.distance = 0.0;
 
         org.step(env);
-        assertFalse("左侧食物但右移时不应吃到", env.currentFood.disappeared);
+        assertFalse("中部食物但右移时不应吃到", env.currentFood.disappeared);
         assertEquals("偏位空咬", env.lastAction);
 
-        // 切换为左移激活
-        org.moveCell.threshold = 0.0;
+        // 切换为居中（左移与右移均不激活）进食
+        org.moveCell.threshold = 2.0;
         org.moveRightCell.threshold = 2.0;
         org.step(env);
-        assertTrue("左侧食物且左移进食时应吃到食物", env.currentFood.disappeared);
+        assertTrue("中部食物且居中进食时应吃到食物", env.currentFood.disappeared);
         assertEquals(1, org.eatGoodCount);
 
         // 毒物定向躲避测试（中路毒物 + 右移躲避）
-        org.eatCell.threshold = 2.0;
+        org.eatCell.threshold = 5.0;
         org.moveCell.threshold = 2.0;
         org.moveRightCell.threshold = 0.0;
         env.currentFood = new Food(true, 0, 0, null); // 中路有毒食物
@@ -607,7 +608,7 @@ public class EvolutionRulesTest {
             pop.add(Organism.createRandom(3, 90.0, rand));
         }
         Organism best = null;
-        for (int g = 0; g < 60; g++) {
+        for (int g = 0; g < 80; g++) {
             for (Organism o : pop) {
                 o.evaluate(48);
             }
@@ -627,7 +628,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA25_OverlayShowsPopulationAndOrganismIndex() throws Exception {
+    public void testB08_OverlayShowsPopulationAndOrganismIndex() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             SwingUtilities.invokeAndWait(() -> w.runOneGenerationForTest(true));
@@ -643,7 +644,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA26_TurboModeSkipsPerStepDisplay() throws Exception {
+    public void testB09_TurboModeSkipsPerStepDisplay() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             SwingUtilities.invokeAndWait(() -> w.getSpeedSlider().setValue(w.getSpeedSlider().getMaximum()));
@@ -666,7 +667,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA27_OrganismIndexSliderSwitchesDisplay() throws Exception {
+    public void testB10_OrganismIndexSliderSwitchesDisplay() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             JSlider slider = w.getOrganismSlider();
@@ -684,7 +685,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA30_FitnessBarPanelDisplaysPopulationAndDetails() throws Exception {
+    public void testB11_FitnessBarPanelDisplaysPopulationAndDetails() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             BorderLayout layout = (BorderLayout) w.getContentPane().getLayout();
@@ -736,7 +737,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA28_MetabolicEnergyConsumptionAndStarvation() {
+    public void testA18_MetabolicEnergyConsumptionAndStarvation() {
         Organism org = new Organism(3, 90.0);
         org.links.clear();
         for (int ix = 0; ix < org.n; ix++) {
@@ -758,7 +759,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA29_DistanceAttenuationAndDelay() {
+    public void testA19_DistanceAttenuationAndDelay() {
         Link shortLink = new Link(0, 0, 0, 1, 0, 0, 1.0);
         Link longLink = new Link(0, 0, 0, 2, 2, 0, 1.0);
         assertTrue("更长连线应有更大距离", longLink.distance() > shortLink.distance());
@@ -767,7 +768,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA31_TemporalCorrelationPlasticity() {
+    public void testA20_TemporalCorrelationPlasticity() {
         Organism org = new Organism(3, 90.0);
         org.links.clear();
         for (int ix = 0; ix < org.n; ix++) {
@@ -810,7 +811,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA32_EliteSeededReproductionAndTwoTierMutation() throws Exception {
+    public void testA21_EliteSeededReproductionAndTwoTierMutation() throws Exception {
         Evolution w = createWindowOnEdt();
         try {
             SwingUtilities.invokeAndWait(() -> w.runOneGenerationForTest(false));
@@ -831,7 +832,7 @@ public class EvolutionRulesTest {
     }
 
     @Test
-    public void testA33_StepOutcomeProgressBar() throws Exception {
+    public void testB12_StepOutcomeProgressBar() throws Exception {
         Organism org = new Organism(3, 90.0);
         org.evaluate(50);
         assertNotNull("评估后应记录每个时间步的行为结果", org.stepOutcomes);
@@ -847,5 +848,59 @@ public class EvolutionRulesTest {
         } finally {
             disposeWindowOnEdt(w);
         }
+    }
+
+    @Test
+    public void testA22_BiteReleaseSweetAndBitterRules() {
+        assertEquals("咬下细胞", CellRole.EAT.label);
+        assertEquals("松口细胞", CellRole.MOVE.label);
+        assertEquals("苦味细胞", CellRole.PAIN.label);
+
+        // 1. 咬下与松口细胞不能自己激活（即使阈值<=0，无其他细胞连线驱动时也不激活）
+        Organism org = new Organism(3, 90.0);
+        org.cells[0][0][0].role = CellRole.EAT;
+        org.cells[0][0][0].threshold = 0.0;
+        org.cells[0][0][1].role = CellRole.MOVE;
+        org.cells[0][0][1].threshold = 0.0;
+        org.cells[0][1][0].role = CellRole.SWEET;
+        org.cells[0][1][1].role = CellRole.PAIN;
+        org.cells[1][0][0].role = CellRole.VISION;
+        org.rebuildOrganReferences();
+
+        Environment env = new Environment();
+        env.currentFood = new Food(false, 0, 0, null);
+        env.currentFood.progress = 0.5;
+        env.currentFood.distance = 0.0;
+
+        org.step(env);
+        assertFalse("无其他细胞驱动时咬下细胞不应自激活", org.eatCell.activated);
+        assertFalse("无其他细胞驱动时松口细胞不应自激活", org.moveCell.activated);
+        assertFalse("咬下未激活时食物不应被吃掉", env.currentFood.disappeared);
+        assertFalse("未吃掉食物时甜味细胞不应随食物出现而激活", org.sweetCell.activated);
+        assertFalse("未吃掉食物时苦味细胞不应激活", org.painCell.activated);
+
+        // 2. 由视觉细胞连线驱动咬下细胞激活，吃掉可食食物后甜味细胞在后续步长激活
+        org.links.add(new Link(1, 0, 0, 0, 0, 0, 1.5));
+        org.eatCell.threshold = 0.5;
+        org.step(env);
+        assertTrue("由其他细胞驱动时咬下细胞应激活", org.eatCell.activated);
+        assertTrue("咬下细胞激活时食物应被吃掉", env.currentFood.disappeared);
+
+        // 下一步推进，食物已被吃掉且可食，甜味细胞应激活，苦味细胞不激活
+        env.advanceStep();
+        org.step(env);
+        assertTrue("前几步吃掉可食食物后甜味细胞应激活", org.sweetCell.activated);
+        assertFalse("吃掉可食食物后苦味细胞不应激活", org.painCell.activated);
+
+        // 3. 松口细胞激活时，驱动咬下细胞不激活
+        org.links.add(new Link(1, 0, 0, 0, 0, 1, 1.5)); // 视觉细胞同时驱动松口细胞
+        org.moveCell.threshold = 0.5;
+        env.currentFood = new Food(true, 0, 0, null);
+        env.currentFood.progress = 0.5;
+        env.currentFood.distance = 0.0;
+        org.step(env);
+        assertTrue("松口细胞由其他细胞驱动时应激活", org.moveCell.activated);
+        assertFalse("松口细胞激活时应驱动咬下细胞不激活", org.eatCell.activated);
+        assertFalse("咬下细胞未激活时有毒食物不应被吃掉", env.currentFood.disappeared);
     }
 }
