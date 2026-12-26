@@ -62,6 +62,7 @@ public class Evolution extends JFrame {
     private int selectedOrganismIndex = 1;
     private int currentEvalIndex = 0;
     private List<FitnessBarEntry> lastCompletedRoundEntries = new ArrayList<>();
+    private List<Organism> lastCompletedPopulation = new ArrayList<>();
 
     private javax.swing.Timer evolutionTimer;
     private boolean isRunning = false;
@@ -281,6 +282,7 @@ public class Evolution extends JFrame {
         public double avoidToxicFitness = 0.0;
         public double penaltyFitness = 0.0;
         public boolean evaluatedInRound = false;
+        public int lineageId = -1;
         public double energy = 100.0;
         public int eatGoodCount = 0;
         public int eatToxicCount = 0;
@@ -856,10 +858,20 @@ public class Evolution extends JFrame {
         initBottomPanel();
         loadOrInitPopulation();
 
+        this.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         this.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent e) {
-                saveCurrentState(false);
+                if (evolutionTimer != null && evolutionTimer.isRunning()) {
+                    evolutionTimer.stop();
+                }
+                saveCurrentState(true);
+                javax.swing.Timer exitTimer = new javax.swing.Timer(1000, evt -> {
+                    dispose();
+                    System.exit(0);
+                });
+                exitTimer.setRepeats(false);
+                exitTimer.start();
             }
         });
     }
@@ -1056,35 +1068,61 @@ public class Evolution extends JFrame {
     }
 
     private void loadOrInitPopulation() {
-        File dataFile = new File(EvolutionData.DEFAULT_FILE);
+        if (loadPopulationFromFile(new File(EvolutionData.DEFAULT_FILE))) {
+            return;
+        }
+        initFreshPopulation();
+    }
+
+    public boolean loadPopulationFromFile(File dataFile) {
         try {
             EvolutionData loaded = EvolutionData.load(dataFile);
             if (loaded != null) {
                 this.n = loaded.dimension;
                 this.generation = loaded.generation;
                 suppressDimReset = true;
-                dimensionField.setText(String.valueOf(this.n));
+                if (dimensionField != null) {
+                    dimensionField.setText(String.valueOf(this.n));
+                }
                 suppressDimReset = false;
 
-                Organism restored = new Organism(this.n, CELL_SPACING);
-                for (EvolutionData.CellRecord rec : loaded.cellRecords) {
-                    if (rec.ix >= 0 && rec.ix < n && rec.iy >= 0 && rec.iy < n && rec.iz >= 0 && rec.iz < n) {
-                        Cell c = restored.cells[rec.ix][rec.iy][rec.iz];
-                        c.role = CellRole.valueOf(rec.roleName);
-                        c.threshold = rec.threshold;
-                    }
-                }
-                restored.rebuildOrganReferences();
-                for (EvolutionData.LinkRecord lr : loaded.linkRecords) {
-                    restored.links.add(new Link(lr.fromX, lr.fromY, lr.fromZ, lr.toX, lr.toY, lr.toZ, lr.weight));
-                }
-                restored.fitness = loaded.bestFitness;
-                bestOrganism = restored;
-
                 population.clear();
-                population.add(restored);
-                while (population.size() < POPULATION_SIZE) {
-                    population.add(restored.mutateCopy(CELL_SPACING, random));
+                if (!loaded.eliteRecords.isEmpty()) {
+                    List<Organism> elites = new ArrayList<>(loaded.eliteRecords.size());
+                    for (int i = 0; i < loaded.eliteRecords.size(); i++) {
+                        EvolutionData.OrganismRecord rec = loaded.eliteRecords.get(i);
+                        Organism org = restoreOrganismFromRecords(rec.cellRecords, rec.linkRecords, rec.fitness);
+                        org.lineageId = i;
+                        elites.add(org);
+                    }
+                    bestOrganism = elites.get(0);
+                    int copiesPerElite = Math.max(1, POPULATION_SIZE / elites.size());
+                    for (int i = 0; i < elites.size(); i++) {
+                        Organism elite = elites.get(i);
+                        for (int c = 0; c < copiesPerElite && population.size() < POPULATION_SIZE; c++) {
+                            Organism copy = (c == 0) ? elite : elite.mutateCopy(CELL_SPACING, random, random.nextDouble() < 0.15);
+                            copy.lineageId = i;
+                            population.add(copy);
+                        }
+                    }
+                    int extraIdx = 0;
+                    while (population.size() < POPULATION_SIZE) {
+                        int parentIdx = extraIdx % elites.size();
+                        Organism copy = elites.get(parentIdx).mutateCopy(CELL_SPACING, random, random.nextDouble() < 0.15);
+                        copy.lineageId = parentIdx;
+                        population.add(copy);
+                        extraIdx++;
+                    }
+                } else {
+                    Organism restored = restoreOrganismFromRecords(loaded.cellRecords, loaded.linkRecords, loaded.bestFitness);
+                    restored.lineageId = 0;
+                    bestOrganism = restored;
+                    population.add(restored);
+                    while (population.size() < POPULATION_SIZE) {
+                        Organism copy = restored.mutateCopy(CELL_SPACING, random);
+                        copy.lineageId = 0;
+                        population.add(copy);
+                    }
                 }
                 demoEnvironment.reset();
                 currentEvalIndex = 0;
@@ -1093,14 +1131,34 @@ public class Evolution extends JFrame {
                 }
                 updateLeftPanelView();
                 updateFitnessBarPanel(population);
-                appendOutput(String.format("已从 %s 恢复演化状态：第 %d 代，维边长 n = %d，最高适应度 = %.1f。",
-                        EvolutionData.DEFAULT_FILE, generation, n, bestOrganism.fitness));
-                return;
+                appendOutput(String.format("已从 %s 恢复演化状态：第 %d 代，维边长 n = %d，最高适应度 = %.1f（加载优胜个体 %d 个，群体总数 %d）。",
+                        dataFile.getName(), generation, n, bestOrganism.fitness,
+                        loaded.eliteRecords.isEmpty() ? 1 : loaded.eliteRecords.size(), population.size()));
+                return true;
             }
         } catch (Exception ex) {
             appendOutput("读取历史演化数据失败，将重新初始化：" + ex.getMessage());
         }
-        initFreshPopulation();
+        return false;
+    }
+
+    private Organism restoreOrganismFromRecords(List<EvolutionData.CellRecord> cellRecords,
+                                                List<EvolutionData.LinkRecord> linkRecords,
+                                                double fitness) {
+        Organism restored = new Organism(this.n, CELL_SPACING);
+        for (EvolutionData.CellRecord rec : cellRecords) {
+            if (rec.ix >= 0 && rec.ix < n && rec.iy >= 0 && rec.iy < n && rec.iz >= 0 && rec.iz < n) {
+                Cell c = restored.cells[rec.ix][rec.iy][rec.iz];
+                c.role = CellRole.valueOf(rec.roleName);
+                c.threshold = rec.threshold;
+            }
+        }
+        restored.rebuildOrganReferences();
+        for (EvolutionData.LinkRecord lr : linkRecords) {
+            restored.links.add(new Link(lr.fromX, lr.fromY, lr.fromZ, lr.toX, lr.toY, lr.toZ, lr.weight));
+        }
+        restored.fitness = fitness;
+        return restored;
     }
 
     private void initFreshPopulation() {
@@ -1271,7 +1329,8 @@ public class Evolution extends JFrame {
                     org.fitness,
                     org.eatGoodFitness,
                     org.avoidToxicFitness,
-                    org.penaltyFitness
+                    org.penaltyFitness,
+                    org.lineageId
             ));
         }
         return entries;
@@ -1299,6 +1358,7 @@ public class Evolution extends JFrame {
         }
         double avgFitness = totalFitness / population.size();
         population.sort(Comparator.comparingDouble((Organism o) -> o.fitness).reversed());
+        lastCompletedPopulation = new ArrayList<>(population);
         bestOrganism = population.get(0);
         double bestFit = bestOrganism.fitness;
         int bestIdx = 1;
@@ -1314,14 +1374,17 @@ public class Evolution extends JFrame {
             for (int c = 0; c < copiesPerElite && nextGen.size() < POPULATION_SIZE; c++) {
                 Organism child = elite.mutateCopy(CELL_SPACING, random, random.nextDouble() < 0.15);
                 child.resetRoundEvaluationState();
+                child.lineageId = i;
                 nextGen.add(child);
             }
         }
         int extraIdx = 0;
         while (nextGen.size() < POPULATION_SIZE) {
-            Organism elite = population.get(extraIdx % eliteCount);
+            int parentIdx = extraIdx % eliteCount;
+            Organism elite = population.get(parentIdx);
             Organism child = elite.mutateCopy(CELL_SPACING, random, random.nextDouble() < 0.15);
             child.resetRoundEvaluationState();
+            child.lineageId = parentIdx;
             nextGen.add(child);
             extraIdx++;
         }
@@ -1348,10 +1411,6 @@ public class Evolution extends JFrame {
             logGenerationSummary(avgFitness);
         } else {
             updateReflexStreak();
-        }
-
-        if (generation % 20 == 0) {
-            saveCurrentState(false);
         }
     }
 
@@ -1418,36 +1477,60 @@ public class Evolution extends JFrame {
     }
 
     private void saveCurrentState(boolean logMessage) {
-        if (bestOrganism == null) {
-            return;
+        saveElitesToFile(new File(EvolutionData.DEFAULT_FILE), logMessage);
+    }
+
+    public int saveElitesToFile(File dataFile, boolean logMessage) {
+        List<Organism> source = !lastCompletedPopulation.isEmpty() ? lastCompletedPopulation : population;
+        if (source == null || source.isEmpty()) {
+            return 0;
         }
+        List<Organism> sorted = new ArrayList<>(source);
+        sorted.sort(Comparator.comparingDouble((Organism o) -> o.fitness).reversed());
+        int totalCount = sorted.size();
+        int saveCount = Math.max(1, totalCount / 3);
+
         EvolutionData data = new EvolutionData();
         data.generation = generation;
         data.dimension = n;
-        data.bestFitness = bestOrganism.fitness;
-        for (int ix = 0; ix < n; ix++) {
-            for (int iy = 0; iy < n; iy++) {
-                for (int iz = 0; iz < n; iz++) {
-                    Cell c = bestOrganism.cells[ix][iy][iz];
-                    data.cellRecords.add(new EvolutionData.CellRecord(ix, iy, iz, c.role.name(), c.threshold));
+        data.bestFitness = sorted.get(0).fitness;
+
+        for (int i = 0; i < saveCount; i++) {
+            Organism org = sorted.get(i);
+            EvolutionData.OrganismRecord rec = new EvolutionData.OrganismRecord();
+            rec.fitness = org.fitness;
+            for (int ix = 0; ix < n; ix++) {
+                for (int iy = 0; iy < n; iy++) {
+                    for (int iz = 0; iz < n; iz++) {
+                        Cell c = org.cells[ix][iy][iz];
+                        rec.cellRecords.add(new EvolutionData.CellRecord(ix, iy, iz, c.role.name(), c.threshold));
+                    }
                 }
             }
+            for (Link l : org.links) {
+                rec.linkRecords.add(new EvolutionData.LinkRecord(
+                        l.fromX, l.fromY, l.fromZ, l.toX, l.toY, l.toZ, l.baseWeight));
+            }
+            data.eliteRecords.add(rec);
+            if (i == 0) {
+                data.cellRecords.addAll(rec.cellRecords);
+                data.linkRecords.addAll(rec.linkRecords);
+            }
         }
-        for (Link l : bestOrganism.links) {
-            data.linkRecords.add(new EvolutionData.LinkRecord(
-                    l.fromX, l.fromY, l.fromZ, l.toX, l.toY, l.toZ, l.baseWeight));
-        }
+
         try {
-            EvolutionData.save(new File(EvolutionData.DEFAULT_FILE), data);
+            EvolutionData.save(dataFile, data);
+            if (logMessage) {
+                appendOutput(String.format("已保存第 %d 代优胜个体：当前个体总数 %d，本次保存 %d 个优胜者至 %s。",
+                        generation, totalCount, saveCount, dataFile.getName()));
+            }
             if (outputArea != null) {
                 Files.write(Paths.get(TEXT_FILE), outputArea.getText().getBytes(StandardCharsets.UTF_8));
             }
-            if (logMessage) {
-                appendOutput("已保存当前第 " + generation + " 代最优个体至 " + EvolutionData.DEFAULT_FILE
-                        + "，文本日志已保存至 " + TEXT_FILE);
-            }
+            return saveCount;
         } catch (IOException ex) {
             appendOutput("保存失败：" + ex.getMessage());
+            return 0;
         }
     }
 
@@ -1545,7 +1628,7 @@ public class Evolution extends JFrame {
                     lastMouseY = e.getY();
 
                     if (draggingLeft) {
-                        yaw += dx * 0.01;
+                        yaw -= dx * 0.01;
                         pitch += dy * 0.01;
                     } else if (draggingMiddle) {
                         panX += dx;
@@ -1871,7 +1954,33 @@ public class Evolution extends JFrame {
 
             g2.setFont(new Font("微软雅黑", Font.PLAIN, 11));
             g2.setColor(new Color(180, 200, 220));
-            g2.drawString("图例: 蓝=视觉  绿=甜味  红=痛觉  黄=进食  紫=运动  灰蓝=脑细胞  (滚轮缩放 / 左键拖拽旋转 / 中键拖拽平移)", 16, 44);
+            int lx = 16;
+            int ly = 44;
+            FontMetrics fm = g2.getFontMetrics();
+            String prefix = "图例: ";
+            g2.drawString(prefix, lx, ly);
+            lx += fm.stringWidth(prefix);
+            lx = drawLegendSphere(g2, fm, lx, ly, new Color(41, 128, 185), "视觉");
+            lx = drawLegendSphere(g2, fm, lx, ly, new Color(39, 174, 96), "甜味");
+            lx = drawLegendSphere(g2, fm, lx, ly, new Color(192, 57, 43), "痛觉");
+            lx = drawLegendSphere(g2, fm, lx, ly, new Color(212, 172, 13), "进食");
+            lx = drawLegendSphere(g2, fm, lx, ly, new Color(142, 68, 173), "运动");
+            lx = drawLegendSphere(g2, fm, lx, ly, new Color(68, 92, 118), "脑细胞");
+            g2.setColor(new Color(180, 200, 220));
+            g2.drawString(" (滚轮缩放 / 左键拖拽旋转 / 中键拖拽平移)", lx, ly);
+        }
+
+        private int drawLegendSphere(Graphics2D g2, FontMetrics fm, int x, int baselineY, Color color, String label) {
+            int d = 9;
+            int cy = baselineY - d + 1;
+            g2.setColor(color);
+            g2.fillOval(x, cy, d, d);
+            g2.setColor(color.brighter());
+            g2.fillOval(x + 2, cy + 2, 3, 3);
+            g2.setColor(new Color(180, 200, 220));
+            int textX = x + d + 3;
+            g2.drawString(label, textX, baselineY);
+            return textX + fm.stringWidth(label) + 10;
         }
 
         private void drawStepProgressBar(Graphics2D g2) {
@@ -1933,15 +2042,23 @@ public class Evolution extends JFrame {
         public final double eatGoodFitness;
         public final double avoidToxicFitness;
         public final double penaltyFitness;
+        public final int lineageId;
 
         public FitnessBarEntry(int index, boolean evaluated, double fitness,
                                double eatGoodFitness, double avoidToxicFitness, double penaltyFitness) {
+            this(index, evaluated, fitness, eatGoodFitness, avoidToxicFitness, penaltyFitness, -1);
+        }
+
+        public FitnessBarEntry(int index, boolean evaluated, double fitness,
+                               double eatGoodFitness, double avoidToxicFitness, double penaltyFitness,
+                               int lineageId) {
             this.index = index;
             this.evaluated = evaluated;
             this.fitness = fitness;
             this.eatGoodFitness = eatGoodFitness;
             this.avoidToxicFitness = avoidToxicFitness;
             this.penaltyFitness = penaltyFitness;
+            this.lineageId = lineageId;
         }
     }
 
@@ -2012,9 +2129,11 @@ public class Evolution extends JFrame {
             int bottomMargin = 8;
             double rowH = Math.max(4.0, (h - topY - bottomMargin) / (double) count);
             int barH = Math.max(2, (int) Math.floor(rowH * 0.65));
-            int labelX = 8;
-            int valueX = 28;
-            int trackX = 74;
+            int swatchX = 5;
+            int swatchW = Math.max(4, Math.min(7, barH));
+            int labelX = 15;
+            int valueX = 35;
+            int trackX = 81;
             int trackW = Math.max(20, w - trackX - 10);
 
             Font idxFont = new Font("Consolas", Font.PLAIN, rowH >= 10 ? 10 : 8);
@@ -2029,6 +2148,9 @@ public class Evolution extends JFrame {
                     g2.setColor(new Color(45, 60, 88));
                     g2.fillRect(2, yTop, w - 4, Math.max(3, (int) Math.round(rowH)));
                 }
+
+                g2.setColor(lineageColor(e.lineageId, e.index));
+                g2.fillRect(swatchX, trackY, swatchW, Math.max(3, barH));
 
                 g2.setColor(e.index == selectedIndex ? Color.YELLOW : new Color(175, 190, 210));
                 g2.drawString(String.format("%2d", e.index), labelX, trackY + barH);
@@ -2082,6 +2204,12 @@ public class Evolution extends JFrame {
                 return "   -- ";
             }
             return String.format("%6.1f", e.fitness);
+        }
+
+        private Color lineageColor(int lineageId, int fallbackIndex) {
+            int id = lineageId >= 0 ? lineageId : Math.max(0, fallbackIndex - 1);
+            float hue = (float) ((id * 0.618033988749895) % 1.0);
+            return Color.getHSBColor(hue, 0.78f, 0.92f);
         }
 
         private void drawLegendItem(Graphics2D g2, int x, int y, Color color, String text) {

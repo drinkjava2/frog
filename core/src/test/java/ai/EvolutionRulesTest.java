@@ -903,4 +903,36 @@ public class EvolutionRulesTest {
         assertFalse("松口细胞激活时应驱动咬下细胞不激活", org.eatCell.activated);
         assertFalse("咬下细胞未激活时有毒食物不应被吃掉", env.currentFood.disappeared);
     }
+
+    @Test
+    public void testB15_SaveAndLoadTopThirdElites() throws Exception {
+        Evolution w = new Evolution();
+        File tempFile = File.createTempFile("b15_elites_", ".sav");
+        tempFile.deleteOnExit();
+        try {
+            int totalPop = w.getFitnessBarPanel().getEntriesForTest().size();
+            int expectedSaved = Math.max(1, totalPop / 3);
+            assertTrue("群体 1/3 应为多个个体", expectedSaved > 1);
+
+            int savedCount = w.saveElitesToFile(tempFile, true);
+            assertEquals("应保存群体总数的 1/3 优胜个体", expectedSaved, savedCount);
+
+            EvolutionData loaded = EvolutionData.load(tempFile);
+            assertNotNull("保存文件应能正常读取", loaded);
+            assertEquals("加载的优胜个体列表数量应等于保存数量", expectedSaved, loaded.eliteRecords.size());
+            for (int i = 1; i < loaded.eliteRecords.size(); i++) {
+                assertTrue("保存的优胜个体应按 fitness 降序排列",
+                        loaded.eliteRecords.get(i - 1).fitness >= loaded.eliteRecords.get(i).fitness);
+            }
+
+            Evolution w2 = new Evolution();
+            boolean ok = w2.loadPopulationFromFile(tempFile);
+            assertTrue("应能从批量优胜者文件恢复群体", ok);
+            assertEquals("恢复后群体总数应与原群体一致",
+                    totalPop, w2.getFitnessBarPanel().getEntriesForTest().size());
+        } finally {
+            w.dispose();
+            tempFile.delete();
+        }
+    }
 }
