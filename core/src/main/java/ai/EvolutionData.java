@@ -9,7 +9,7 @@ import java.util.List;
  * 演化状态与最优个体持久化读写工具。
  */
 public class EvolutionData {
-    public static final String DEFAULT_FILE = "evolution_data.dat";
+    public static final String DEFAULT_FILE = "evolution_data.sav";
 
     public int generation;
     public int dimension;

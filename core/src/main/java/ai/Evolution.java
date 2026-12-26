@@ -35,7 +35,7 @@ public class Evolution extends JFrame {
     private static final double CELL_SPACING = 90.0;
     private static final int POPULATION_SIZE = 60;
     private static final int STEPS_PER_GEN = 96;
-    private static final String TEXT_FILE = "evolution_text.txt";
+    private static final String TEXT_FILE = "evolution_text.sav";
 
     private final Random random = new Random();
     private int n = DEFAULT_N;
