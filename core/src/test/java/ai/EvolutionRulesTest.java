@@ -453,11 +453,13 @@ public class EvolutionRulesTest {
         }
         Food firstFood = env.currentFood;
         org.step(env);
-        assertTrue("个体作出吃动作后食物应立即消失", firstFood.disappeared);
+        assertFalse("个体作出吃动作后食物本身不应消失", firstFood.disappeared);
         assertTrue("进食无毒食物后能量应增加", org.energy > 100.0);
 
-        env.advanceStep();
-        assertNotSame("消失后下一时间步应生成新食物", firstFood, env.currentFood);
+        while (!firstFood.disappeared) {
+            env.advanceStep();
+        }
+        assertNotSame("走完直线消失后应生成新食物", firstFood, env.currentFood);
         assertNotEquals("相邻食物种类必须不同", firstFood.toxic, env.currentFood.toxic);
     }
 
@@ -586,7 +588,7 @@ public class EvolutionRulesTest {
         org.moveCell.threshold = 2.0;
         org.moveRightCell.threshold = 2.0;
         org.step(env);
-        assertTrue("中部食物且居中进食时应吃到食物", env.currentFood.disappeared);
+        assertFalse("咬下食物后食物本身不应消失", env.currentFood.disappeared);
         assertEquals(1, org.eatGoodCount);
 
         // 毒物定向躲避测试（中路毒物 + 右移躲避）
@@ -884,7 +886,8 @@ public class EvolutionRulesTest {
         org.eatCell.threshold = 0.5;
         org.step(env);
         assertTrue("由其他细胞驱动时咬下细胞应激活", org.eatCell.activated);
-        assertTrue("咬下细胞激活时食物应被吃掉", env.currentFood.disappeared);
+        assertFalse("咬下细胞激活时食物本身不应消失", env.currentFood.disappeared);
+        assertTrue("咬下可食食物后应记录进食次数", org.eatGoodCount > 0);
 
         // 下一步推进，食物已被吃掉且可食，甜味细胞应激活，苦味细胞不激活
         env.advanceStep();

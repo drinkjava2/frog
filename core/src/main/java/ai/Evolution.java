@@ -61,6 +61,7 @@ public class Evolution extends JFrame {
     private JSlider organismSlider;
     private int selectedOrganismIndex = 1;
     private int currentEvalIndex = 0;
+    private long currentRoundSeed = System.nanoTime();
     private List<FitnessBarEntry> lastCompletedRoundEntries = new ArrayList<>();
     private List<Organism> lastCompletedPopulation = new ArrayList<>();
 
@@ -232,6 +233,11 @@ public class Evolution extends JFrame {
         public String lastFeedback = "无";
 
         public void reset() {
+            reset(System.nanoTime());
+        }
+
+        public void reset(long seed) {
+            rand.setSeed(seed);
             foodIndex = 0;
             timeStep = 0;
             currentFood = new Food(false, 0, rand);
@@ -283,6 +289,7 @@ public class Evolution extends JFrame {
         public double penaltyFitness = 0.0;
         public boolean evaluatedInRound = false;
         public int lineageId = -1;
+        public Environment lastEnv = new Environment();
         public double energy = 100.0;
         public int eatGoodCount = 0;
         public int eatToxicCount = 0;
@@ -600,7 +607,6 @@ public class Evolution extends JFrame {
                 boolean canReach = hasDirectionalMove ? (moveDir == food.lane) : ((food.lane == 0) || doMoveLeft);
                 if (doEat && canReach) {
                     env.lastAction = food.lane == 0 ? "进食" : (food.lane < 0 ? "左移进食" : "右移进食");
-                    food.disappeared = true;
                     if (!food.toxic) {
                         double gain = food.lane == 0 ? 12.0 : 14.0;
                         fitness += gain;
@@ -799,8 +805,13 @@ public class Evolution extends JFrame {
         }
 
         public void evaluate(int steps) {
+            evaluate(steps, System.nanoTime());
+        }
+
+        public void evaluate(int steps, long roundSeed) {
             beginEvaluation(steps);
-            Environment env = new Environment();
+            lastEnv.reset(roundSeed);
+            Environment env = lastEnv;
             int survivedSteps = 0;
             for (int s = 0; s < steps; s++) {
                 if (energy <= 0.0) {
@@ -831,6 +842,11 @@ public class Evolution extends JFrame {
 
         fitnessBarPanel = new FitnessBarPanel();
         fitnessBarPanel.setPreferredSize(new Dimension(210, 0));
+        fitnessBarPanel.setOnDoubleClickSelect(idx -> {
+            if (organismSlider != null) {
+                organismSlider.setValue(idx);
+            }
+        });
         this.getContentPane().add(fitnessBarPanel, BorderLayout.WEST);
 
         leftPanel = new Cell3DPanel();
@@ -855,8 +871,47 @@ public class Evolution extends JFrame {
         rightPanel.add(scrollPane, BorderLayout.CENTER);
         this.getContentPane().add(rightPanel, BorderLayout.EAST);
 
+        if (leftPanel != null) {
+            leftPanel.setOnDoubleClickSelect(idx -> {
+                if (organismSlider != null) {
+                    organismSlider.setValue(idx);
+                }
+            });
+        }
         initBottomPanel();
         loadOrInitPopulation();
+
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(e -> {
+            if (e.getID() != java.awt.event.KeyEvent.KEY_PRESSED || !this.isActive()) {
+                return false;
+            }
+            if (e.getSource() instanceof JTextField) {
+                return false;
+            }
+            int count = (population != null && !population.isEmpty()) ? population.size() : POPULATION_SIZE;
+            int cols = (int) Math.ceil(Math.sqrt(count));
+            int newIdx = selectedOrganismIndex;
+            switch (e.getKeyCode()) {
+                case java.awt.event.KeyEvent.VK_LEFT:
+                    newIdx = Math.max(1, selectedOrganismIndex - 1);
+                    break;
+                case java.awt.event.KeyEvent.VK_RIGHT:
+                    newIdx = Math.min(count, selectedOrganismIndex + 1);
+                    break;
+                case java.awt.event.KeyEvent.VK_UP:
+                    newIdx = Math.max(1, selectedOrganismIndex - cols);
+                    break;
+                case java.awt.event.KeyEvent.VK_DOWN:
+                    newIdx = Math.min(count, selectedOrganismIndex + cols);
+                    break;
+                default:
+                    return false;
+            }
+            if (newIdx != selectedOrganismIndex && organismSlider != null) {
+                organismSlider.setValue(newIdx);
+            }
+            return true;
+        });
 
         this.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         this.addWindowListener(new WindowAdapter() {
@@ -920,6 +975,7 @@ public class Evolution extends JFrame {
             selectedOrganismIndex = organismSlider.getValue();
             Organism selected = getSelectedOrganism();
             if (selected != null && leftPanel != null) {
+                leftPanel.ensureSelectedInView(selectedOrganismIndex);
                 leftPanel.updateView(selected, demoEnvironment, generation,
                         selectedOrganismIndex, Math.max(1, population.size()));
             }
@@ -964,6 +1020,7 @@ public class Evolution extends JFrame {
         int popCount = (population != null && !population.isEmpty()) ? population.size() : POPULATION_SIZE;
         boolean singleStepMode = (speedSlider != null && speedSlider.getValue() <= 5 && selectedStepEnv != null);
         leftPanel.setSingleStepObserveMode(singleStepMode);
+        leftPanel.setPopulation(population, currentEvalIndex);
         leftPanel.updateView(selected, demoEnvironment, generation, selectedOrganismIndex, popCount);
     }
 
@@ -1233,7 +1290,7 @@ public class Evolution extends JFrame {
             return;
         }
         if (speedSlider.getValue() <= 35 && bestOrganism != null) {
-            // 极慢/慢速模式：以时间为步长逐帧推进，展示食物移动与细胞/连接激活态
+            // 极慢/慢速模式：以时间为步长逐帧推进，仅测试中的个体显示并推进食物
             demoEnvironment.advanceStep();
             if (demoEnvironment.timeStep == 0) {
                 selectedStepEnv = null;
@@ -1350,7 +1407,7 @@ public class Evolution extends JFrame {
         long roundStartNs = System.nanoTime();
         generation++;
         for (int i = currentEvalIndex; i < population.size(); i++) {
-            population.get(i).evaluate(STEPS_PER_GEN);
+            population.get(i).evaluate(STEPS_PER_GEN, currentRoundSeed);
         }
         double totalFitness = 0.0;
         for (Organism org : population) {
@@ -1390,6 +1447,7 @@ public class Evolution extends JFrame {
         }
         population = nextGen;
         currentEvalIndex = 0;
+        currentRoundSeed = random.nextLong();
         lastRoundMs = (System.nanoTime() - roundStartNs) / 1_000_000.0;
         if (leftPanel != null) {
             leftPanel.updateMetrics(lastRoundMs, bestFit, bestIdx, worstFit, worstIdx);
@@ -1573,6 +1631,9 @@ public class Evolution extends JFrame {
         private int generation;
         private int organismIndex = 1;
         private int populationCount = POPULATION_SIZE;
+        private List<Organism> population = new ArrayList<>();
+        private int testingIndex = 0;
+        private java.util.function.IntConsumer onDoubleClickSelect;
         private boolean singleStepObserveMode = false;
         private double roundMs = 0.0;
         private double bestFitness = 0.0;
@@ -1594,6 +1655,40 @@ public class Evolution extends JFrame {
 
         Cell3DPanel() {
             MouseAdapter mouseHandler = new MouseAdapter() {
+                @Override
+                public void mouseClicked(MouseEvent e) {
+                    if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)
+                            && population != null && !population.isEmpty()) {
+                        int count = population.size();
+                        int cols = (int) Math.ceil(Math.sqrt(count));
+                        int rows = (int) Math.ceil(count / (double) cols);
+                        int topMargin = 54;
+                        int bottomMargin = 32;
+                        int sideMargin = 10;
+                        double cellW = Math.max(30.0, (getWidth() - sideMargin * 2.0) / cols);
+                        double cellH = Math.max(30.0, (getHeight() - topMargin - bottomMargin) / rows);
+                        double zoomOriginX = getWidth() / 2.0;
+                        double zoomOriginY = (topMargin + getHeight() - bottomMargin) / 2.0;
+
+                        int bestIdx = -1;
+                        double bestDist = Double.MAX_VALUE;
+                        for (int i = 0; i < count; i++) {
+                            double baseCx = sideMargin + (i % cols + 0.5) * cellW;
+                            double baseCy = topMargin + (i / cols + 0.5) * cellH;
+                            double cx = zoomOriginX + (baseCx - zoomOriginX) * zoom + panX;
+                            double cy = zoomOriginY + (baseCy - zoomOriginY) * zoom + panY;
+                            double d = Math.hypot(e.getX() - cx, e.getY() - cy);
+                            if (d < bestDist) {
+                                bestDist = d;
+                                bestIdx = i;
+                            }
+                        }
+                        if (bestIdx >= 0 && onDoubleClickSelect != null) {
+                            onDoubleClickSelect.accept(bestIdx + 1);
+                        }
+                    }
+                }
+
                 @Override
                 public void mousePressed(MouseEvent e) {
                     if (SwingUtilities.isLeftMouseButton(e)) {
@@ -1641,13 +1736,31 @@ public class Evolution extends JFrame {
             this.addMouseMotionListener(mouseHandler);
 
             this.addMouseWheelListener((MouseWheelEvent e) -> {
+                double oldZoom = zoom;
                 int rotation = e.getWheelRotation();
                 if (rotation < 0) {
                     zoom *= Math.pow(1.1, -rotation);
                 } else if (rotation > 0) {
                     zoom /= Math.pow(1.1, rotation);
                 }
-                zoom = Math.max(0.2, Math.min(5.0, zoom));
+                if (population != null && population.size() > 1 && getWidth() > 0 && getHeight() > 0) {
+                    int count = population.size();
+                    int cols = (int) Math.ceil(Math.sqrt(count));
+                    int rows = (int) Math.ceil(count / (double) cols);
+                    int topMargin = 54;
+                    int bottomMargin = 32;
+                    int sideMargin = 10;
+                    double cellW = Math.max(30.0, (getWidth() - sideMargin * 2.0) / cols);
+                    double cellH = Math.max(30.0, (getHeight() - topMargin - bottomMargin) / rows);
+                    double zoomOriginX = getWidth() / 2.0;
+                    double zoomOriginY = (topMargin + getHeight() - bottomMargin) / 2.0;
+                    int selIdx = Math.max(0, Math.min(count - 1, organismIndex - 1));
+                    double selBaseX = sideMargin + (selIdx % cols + 0.5) * cellW;
+                    double selBaseY = topMargin + (selIdx / cols + 0.5) * cellH;
+                    panX += (selBaseX - zoomOriginX) * (oldZoom - zoom);
+                    panY += (selBaseY - zoomOriginY) * (oldZoom - zoom);
+                    ensureSelectedInView(organismIndex);
+                }
                 repaint();
             });
         }
@@ -1663,6 +1776,50 @@ public class Evolution extends JFrame {
 
         public void setSingleStepObserveMode(boolean singleStepObserveMode) {
             this.singleStepObserveMode = singleStepObserveMode;
+        }
+
+        public void setOnDoubleClickSelect(java.util.function.IntConsumer onDoubleClickSelect) {
+            this.onDoubleClickSelect = onDoubleClickSelect;
+        }
+
+        public void ensureSelectedInView(int targetIndex) {
+            if (population == null || population.size() <= 1 || getWidth() <= 0 || getHeight() <= 0) {
+                return;
+            }
+            int count = population.size();
+            int cols = (int) Math.ceil(Math.sqrt(count));
+            int rows = (int) Math.ceil(count / (double) cols);
+            int topMargin = 54;
+            int bottomMargin = 32;
+            int sideMargin = 10;
+            double cellW = Math.max(30.0, (getWidth() - sideMargin * 2.0) / cols);
+            double cellH = Math.max(30.0, (getHeight() - topMargin - bottomMargin) / rows);
+            double zoomOriginX = getWidth() / 2.0;
+            double zoomOriginY = (topMargin + getHeight() - bottomMargin) / 2.0;
+
+            int selIdx = Math.max(0, Math.min(count - 1, targetIndex - 1));
+            double baseCx = sideMargin + (selIdx % cols + 0.5) * cellW;
+            double baseCy = topMargin + (selIdx / cols + 0.5) * cellH;
+            double cx = zoomOriginX + (baseCx - zoomOriginX) * zoom + panX;
+            double cy = zoomOriginY + (baseCy - zoomOriginY) * zoom + panY;
+
+            double padX = Math.min(40.0, cellW * 0.4);
+            double padY = Math.min(40.0, cellH * 0.4);
+            if (cx < sideMargin + padX) {
+                panX += (sideMargin + padX) - cx;
+            } else if (cx > getWidth() - sideMargin - padX) {
+                panX -= cx - (getWidth() - sideMargin - padX);
+            }
+            if (cy < topMargin + padY) {
+                panY += (topMargin + padY) - cy;
+            } else if (cy > getHeight() - bottomMargin - padY) {
+                panY -= cy - (getHeight() - bottomMargin - padY);
+            }
+        }
+
+        public void setPopulation(List<Organism> population, int testingIndex) {
+            this.population = population != null ? new ArrayList<>(population) : new ArrayList<>();
+            this.testingIndex = testingIndex;
         }
 
         public void updateView(Organism organism, Environment environment, int generation) {
@@ -1689,10 +1846,16 @@ public class Evolution extends JFrame {
         public Point2D.Double project3D(double x, double y, double z,
                                          double centerX, double centerY,
                                          double cosY, double sinY, double cosP, double sinP) {
+            return project3D(x, y, z, centerX, centerY, cosY, sinY, cosP, sinP, zoom);
+        }
+
+        public Point2D.Double project3D(double x, double y, double z,
+                                         double centerX, double centerY,
+                                         double cosY, double sinY, double cosP, double sinP, double scale) {
             double x1 = x * cosY + z * sinY;
             double z1 = -x * sinY + z * cosY;
             double y2 = y * cosP - z1 * sinP;
-            return new Point2D.Double(centerX + x1 * zoom, centerY + y2 * zoom);
+            return new Point2D.Double(centerX + x1 * scale, centerY + y2 * scale);
         }
 
         private double projectDepth(double x, double y, double z,
@@ -1711,17 +1874,212 @@ public class Evolution extends JFrame {
             Graphics2D g2 = (Graphics2D) g;
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
-            double centerX = getWidth() / 2.0 + panX;
-            double centerY = getHeight() / 2.0 - 20.0 + panY;
             double cosY = Math.cos(yaw);
             double sinY = Math.sin(yaw);
             double cosP = Math.cos(pitch);
             double sinP = Math.sin(pitch);
 
-            drawEnvironmentAndOrgans(g2, centerX, centerY, cosY, sinY, cosP, sinP);
-            drawLinks(g2, centerX, centerY, cosY, sinY, cosP, sinP);
-            drawCells(g2, centerX, centerY, cosY, sinY, cosP, sinP);
+            if (population == null || population.size() <= 1) {
+                double centerX = getWidth() / 2.0 + panX;
+                double centerY = getHeight() / 2.0 - 20.0 + panY;
+                drawEnvironmentAndOrgans(g2, centerX, centerY, cosY, sinY, cosP, sinP);
+                drawLinks(g2, centerX, centerY, cosY, sinY, cosP, sinP);
+                drawCells(g2, centerX, centerY, cosY, sinY, cosP, sinP);
+                drawBrainWireframe(g2, organism.n, centerX, centerY, cosY, sinY, cosP, sinP, zoom, true);
+                drawOverlayLegend(g2);
+                return;
+            }
+
+            int count = population.size();
+            int cols = (int) Math.ceil(Math.sqrt(count));
+            int rows = (int) Math.ceil(count / (double) cols);
+            int topMargin = 54;
+            int bottomMargin = 32;
+            int sideMargin = 10;
+            double cellW = Math.max(30.0, (getWidth() - sideMargin * 2.0) / cols);
+            double cellH = Math.max(30.0, (getHeight() - topMargin - bottomMargin) / rows);
+            double baseSpan = Math.max(1.0, organism.n * CELL_SPACING * 2.3);
+            double cellScale = Math.min(cellW, cellH) / baseSpan * zoom;
+            double zoomOriginX = getWidth() / 2.0;
+            double zoomOriginY = (topMargin + getHeight() - bottomMargin) / 2.0;
+
+            for (int i = 0; i < count; i++) {
+                Organism org = population.get(i);
+                int r = i / cols;
+                int c = i % cols;
+                double baseCx = sideMargin + (c + 0.5) * cellW;
+                double baseCy = topMargin + (r + 0.5) * cellH;
+                double cx = zoomOriginX + (baseCx - zoomOriginX) * zoom + panX;
+                double cy = zoomOriginY + (baseCy - zoomOriginY) * zoom + panY;
+                boolean isSelected = (i == organismIndex - 1);
+                boolean isTesting = (i == testingIndex);
+                Environment orgEnv = (isTesting && environment != null) ? environment : org.lastEnv;
+
+                drawFoodOnPlane(g2, isTesting ? orgEnv : null, org.n, cx, cy, cosY, sinY, cosP, sinP, cellScale);
+                if (isSelected) {
+                    drawOrgansOnBottomScaled(g2, org, cx, cy, cosY, sinY, cosP, sinP, cellScale);
+                    drawSelectedBrainScaled(g2, org, cx, cy, cosY, sinY, cosP, sinP, cellScale);
+                    drawBrainWireframe(g2, org.n, cx, cy, cosY, sinY, cosP, sinP, cellScale, true);
+                } else {
+                    drawBrainWireframe(g2, org.n, cx, cy, cosY, sinY, cosP, sinP, cellScale, false);
+                }
+            }
             drawOverlayLegend(g2);
+        }
+
+        private void drawBrainWireframe(Graphics2D g2, int dim, double centerX, double centerY,
+                                        double cosY, double sinY, double cosP, double sinP,
+                                        double scale, boolean highlighted) {
+            double half = Math.max(0.5, (dim - 1) / 2.0 + 0.35) * CELL_SPACING;
+            Point2D.Double[] pts = new Point2D.Double[8];
+            int idx = 0;
+            for (int sx = -1; sx <= 1; sx += 2) {
+                for (int sy = -1; sy <= 1; sy += 2) {
+                    for (int sz = -1; sz <= 1; sz += 2) {
+                        pts[idx++] = project3D(sx * half, sy * half, sz * half,
+                                centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                    }
+                }
+            }
+            int[][] edges = {
+                {0, 1}, {2, 3}, {4, 5}, {6, 7},
+                {0, 2}, {1, 3}, {4, 6}, {5, 7},
+                {0, 4}, {1, 5}, {2, 6}, {3, 7}
+            };
+            g2.setStroke(new BasicStroke(highlighted ? 2.0f : 0.9f));
+            g2.setColor(highlighted ? new Color(255, 220, 60, 230) : new Color(90, 115, 145, 140));
+            for (int[] e : edges) {
+                g2.draw(new Line2D.Double(pts[e[0]], pts[e[1]]));
+            }
+        }
+
+        private void drawFoodOnPlane(Graphics2D g2, Environment env, int dim, double centerX, double centerY,
+                                     double cosY, double sinY, double cosP, double sinP, double scale) {
+            double halfExtent = ((dim - 1) / 2.0 + 0.8) * CELL_SPACING;
+            double planeY = ((dim - 1) / 2.0 + 1.45) * CELL_SPACING;
+            Point2D.Double p1 = project3D(-halfExtent, planeY, -halfExtent, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+            Point2D.Double p2 = project3D(halfExtent, planeY, -halfExtent, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+            Point2D.Double p3 = project3D(halfExtent, planeY, halfExtent, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+            Point2D.Double p4 = project3D(-halfExtent, planeY, halfExtent, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+
+            Path2D.Double plane = new Path2D.Double();
+            plane.moveTo(p1.x, p1.y);
+            plane.lineTo(p2.x, p2.y);
+            plane.lineTo(p3.x, p3.y);
+            plane.lineTo(p4.x, p4.y);
+            plane.closePath();
+            g2.setColor(new Color(32, 46, 62, 130));
+            g2.fill(plane);
+            g2.setStroke(new BasicStroke(0.8f));
+            g2.setColor(new Color(75, 110, 140, 160));
+            g2.draw(plane);
+
+            if (env != null && env.currentFood != null && !env.currentFood.disappeared) {
+                Food food = env.currentFood;
+                double foodX = food.lane * halfExtent * 0.55;
+                double foodZ = -halfExtent * 0.85 + food.progress * halfExtent * 1.7;
+                Point2D.Double fp = project3D(foodX, planeY, foodZ, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                double pixSize = Math.max(1.5, 6.0 * scale);
+                Color foodColor = food.toxic ? new Color(231, 76, 60) : new Color(46, 204, 113);
+                for (int i = 0; i < food.pixels.length; i++) {
+                    int col = i % 3;
+                    int row = i / 3;
+                    double ox = (col - 1.5) * pixSize;
+                    double oy = (row - 1.5) * pixSize;
+                    g2.setColor(food.pixels[i] ? foodColor : new Color(60, 70, 85));
+                    g2.fillRect((int) (fp.x + ox), (int) (fp.y + oy),
+                            (int) Math.max(1, pixSize - 0.5), (int) Math.max(1, pixSize - 0.5));
+                }
+            }
+        }
+
+        private void drawOrgansOnBottomScaled(Graphics2D g2, Organism org, double centerX, double centerY,
+                                              double cosY, double sinY, double cosP, double sinP, double scale) {
+            double halfExtent = ((org.n - 1) / 2.0 + 0.65) * CELL_SPACING;
+            double organY = ((org.n - 1) / 2.0 + 0.55) * CELL_SPACING;
+            double pixStep = Math.max(8.0, CELL_SPACING * 0.25);
+            g2.setFont(new Font("微软雅黑", Font.PLAIN, 9));
+
+            // 1. 视觉点阵 (3x3) 及与脑内视觉细胞的连线
+            Point2D.Double visCenter = project3D(-halfExtent * 0.55, organY, 0, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+            for (int i = 0; i < org.visionCells.size() && i < 9; i++) {
+                int col = i % 3;
+                int row = i / 3;
+                double ox = -halfExtent * 0.55 + (col - 1) * pixStep;
+                double oz = (row - 1) * pixStep;
+                Point2D.Double op = project3D(ox, organY, oz, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                Cell vc = org.visionCells.get(i);
+                Point2D.Double bp = project3D(vc.x, vc.y, vc.z, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                g2.setStroke(new BasicStroke(vc.activated ? 1.2f : 0.6f));
+                g2.setColor(vc.activated ? new Color(0, 230, 255, 220) : new Color(41, 128, 185, 110));
+                g2.draw(new Line2D.Double(op, bp));
+                int sz = Math.max(3, (int) (4.0 * scale));
+                g2.fillRect((int) op.x - sz / 2, (int) op.y - sz / 2, sz, sz);
+            }
+            g2.setColor(new Color(120, 220, 255));
+            g2.drawString("视觉", (int) visCenter.x - 10, (int) visCenter.y + 12);
+
+            // 2. 咬、松口、甜、苦/痛等输入输出细胞及连线
+            Cell[] organCells = {org.eatCell, org.moveCell, org.sweetCell, org.painCell};
+            String[] organLabels = {"咬", "松口", "甜", "苦/痛"};
+            Color[] organColors = {
+                new Color(255, 225, 60),
+                new Color(210, 120, 255),
+                new Color(46, 240, 130),
+                new Color(255, 80, 80)
+            };
+            for (int i = 0; i < organCells.length; i++) {
+                Cell oc = organCells[i];
+                if (oc == null) {
+                    continue;
+                }
+                double ox = halfExtent * 0.55;
+                double oz = (i - 1.5) * pixStep * 1.15;
+                Point2D.Double op = project3D(ox, organY, oz, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                Point2D.Double bp = project3D(oc.x, oc.y, oc.z, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                Color c = organColors[i];
+                g2.setStroke(new BasicStroke(oc.activated ? 1.4f : 0.7f));
+                g2.setColor(oc.activated ? c : new Color(c.getRed(), c.getGreen(), c.getBlue(), 120));
+                g2.draw(new Line2D.Double(op, bp));
+                int sz = Math.max(3, (int) (4.5 * scale));
+                g2.fillOval((int) op.x - sz / 2, (int) op.y - sz / 2, sz, sz);
+                g2.setColor(c);
+                g2.drawString(organLabels[i], (int) op.x + sz / 2 + 2, (int) op.y + 3);
+            }
+        }
+
+        private void drawSelectedBrainScaled(Graphics2D g2, Organism org, double centerX, double centerY,
+                                             double cosY, double sinY, double cosP, double sinP, double scale) {
+            for (Link link : org.links) {
+                Cell from = org.cells[link.fromX][link.fromY][link.fromZ];
+                Cell to = org.cells[link.toX][link.toY][link.toZ];
+                Point2D.Double p1 = project3D(from.x, from.y, from.z, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                Point2D.Double p2 = project3D(to.x, to.y, to.z, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                if (link.activeSignal) {
+                    g2.setStroke(new BasicStroke(1.5f));
+                    g2.setColor(link.weight >= 0 ? new Color(0, 255, 190, 230) : new Color(255, 100, 100, 230));
+                } else {
+                    g2.setStroke(new BasicStroke(0.7f));
+                    g2.setColor(link.weight >= 0 ? new Color(110, 180, 240, 100) : new Color(220, 120, 120, 90));
+                }
+                g2.draw(new Line2D.Double(p1, p2));
+            }
+            List<ProjectedCell> list = new ArrayList<>(org.n * org.n * org.n);
+            double baseRadius = Math.max(2.0, (14.0 - org.n * 0.7) * scale);
+            for (int ix = 0; ix < org.n; ix++) {
+                for (int iy = 0; iy < org.n; iy++) {
+                    for (int iz = 0; iz < org.n; iz++) {
+                        Cell cell = org.cells[ix][iy][iz];
+                        Point2D.Double p = project3D(cell.x, cell.y, cell.z, centerX, centerY, cosY, sinY, cosP, sinP, scale);
+                        double depth = projectDepth(cell.x, cell.y, cell.z, cosY, sinY, cosP, sinP);
+                        list.add(new ProjectedCell(cell, p.x, p.y, depth, baseRadius));
+                    }
+                }
+            }
+            list.sort(Comparator.comparingDouble(pc -> pc.depth));
+            for (ProjectedCell pc : list) {
+                drawSphere(g2, pc);
+            }
         }
 
         private void drawEnvironmentAndOrgans(Graphics2D g2, double centerX, double centerY,
@@ -2066,10 +2424,30 @@ public class Evolution extends JFrame {
         private static final long serialVersionUID = 1L;
         private List<FitnessBarEntry> entries = new ArrayList<>();
         private int selectedIndex = 1;
+        private java.util.function.IntConsumer onDoubleClickSelect;
 
         FitnessBarPanel() {
             setBackground(new Color(18, 22, 32));
             setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, new Color(55, 65, 80)));
+            addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseClicked(MouseEvent e) {
+                    if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)
+                            && !entries.isEmpty() && onDoubleClickSelect != null) {
+                        int topY = 44;
+                        int bottomMargin = 8;
+                        double rowH = Math.max(4.0, (getHeight() - topY - bottomMargin) / (double) entries.size());
+                        int row = (int) ((e.getY() - topY) / rowH);
+                        if (row >= 0 && row < entries.size()) {
+                            onDoubleClickSelect.accept(entries.get(row).index);
+                        }
+                    }
+                }
+            });
+        }
+
+        public void setOnDoubleClickSelect(java.util.function.IntConsumer onDoubleClickSelect) {
+            this.onDoubleClickSelect = onDoubleClickSelect;
         }
 
         public void updateEntries(List<FitnessBarEntry> entries, int selectedIndex) {
